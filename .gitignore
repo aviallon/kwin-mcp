@@ -17,3 +17,7 @@ wheels/
 
 # Local E2E test evidence
 artifacts/
+
+# Nix build outputs
+result
+result-*
