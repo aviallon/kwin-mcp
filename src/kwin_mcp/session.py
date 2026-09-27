@@ -141,13 +141,21 @@ def _remove_tree(path: Path, attempts: int = 3) -> None:
     """Remove a directory tree, retrying while stragglers finish writing.
 
     Silently ignoring errors here once hid a leaked isolated home for a whole
-    session, so the last attempt reports what is left behind.
+    session, so the last attempt reports what is left behind.  The path is
+    also re-checked after a settle delay: a straggler that outlived teardown
+    recreates the tree right after removal (measured: ``.config`` came back
+    0.05s later with KWin's shutdown config).
     """
-    for attempt in range(attempts):
-        shutil.rmtree(path, ignore_errors=attempt < attempts - 1)
+    for _attempt in range(attempts):
+        shutil.rmtree(path, ignore_errors=True)
         if not path.exists():
-            return
+            time.sleep(0.3)
+            if not path.exists():
+                return
         time.sleep(0.3)
+    left = sorted(p.name for p in path.iterdir()) if path.exists() else []
+    msg = f"could not remove {path}; left behind: {left}"
+    raise OSError(msg)
 
 
 class Session:
@@ -160,6 +168,7 @@ class Session:
 
     def __init__(self) -> None:
         self._process: subprocess.Popen[bytes] | None = None
+        self._pgid: int | None = None
         self._info: SessionInfo | None = None
         self._socket_name: str = ""
         self._app_counter: int = 0
@@ -248,6 +257,8 @@ class Session:
             env=self._build_env(config),
             start_new_session=True,
         )
+        # start_new_session makes the child a process-group leader.
+        self._pgid = self._process.pid
 
         # Read startup output from the wrapper script.
         # Expected lines: DBUS_SESSION_BUS_ADDRESS=..., READY
@@ -423,6 +434,15 @@ class Session:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 self._process.wait(timeout=3)
 
+        # dbus-run-session can die on SIGTERM without its children (measured:
+        # kwin_wayland outlived session_stop and wrote its shutdown config into
+        # the isolated home AFTER it had been removed, leaving a stray
+        # kwin-mcp-home-* behind).  Wait for the whole group to drain before
+        # touching the home again.
+        if not self._wait_process_group_gone(timeout=5.0):
+            self._signal_process_group(signal.SIGKILL)
+            self._wait_process_group_gone(timeout=2.0)
+
         # Clean up home directory and/or screenshot directory
         if self._home_dir is not None:
             keep_home = self._config is not None and self._config.keep_home
@@ -447,15 +467,32 @@ class Session:
             path.unlink(missing_ok=True)
 
         self._process = None
+        self._pgid = None
         self._info = None
         self._home_dir = None
 
     def _signal_process_group(self, sig: int) -> None:
         """Signal the whole session process group, ignoring races."""
-        if self._process is None:
+        if self._pgid is None:
             return
         with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(os.getpgid(self._process.pid), sig)
+            os.killpg(self._pgid, sig)
+
+    def _wait_process_group_gone(self, timeout: float) -> bool:
+        """Wait until no process remains in the session's process group."""
+        if self._pgid is None:
+            return True
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                os.killpg(self._pgid, 0)
+            except ProcessLookupError:
+                return True
+            except PermissionError:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
 
     def _build_wrapper_script(self, config: SessionConfig) -> str:
         """Build the bash script that runs inside dbus-run-session."""
