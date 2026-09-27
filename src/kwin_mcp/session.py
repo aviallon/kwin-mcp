@@ -53,6 +53,7 @@ class SessionConfig:
     keep_screenshots: bool = False
     isolate_home: bool = False
     keep_home: bool = False
+    layout: str | None = None
     extra_env: dict[str, str] = field(default_factory=dict)
 
 
@@ -79,6 +80,61 @@ class SessionInfo:
     wrapper_pid: int | None = None
     apps: dict[int, AppInfo] = field(default_factory=dict)
     session_type: SessionType = SessionType.VIRTUAL
+
+
+class LayoutRefusedError(ValueError):
+    """A requested keyboard layout must not be written (refused on purpose)."""
+
+
+def normalize_layout(value: str | None) -> str | None:
+    """Trim, and reject a blank value: ``layout=" "`` is a mistake, not "omitted"."""
+    if value is None:
+        return None
+    trimmed = value.strip()
+    if not trimmed:
+        msg = (
+            "session_start layout must not be blank. Omit it to keep the system layout, "
+            "or pass a KDE LayoutList value such as \"us\" or \"fr,us\"."
+        )
+        raise LayoutRefusedError(msg)
+    return trimmed
+
+
+def assert_layout_allowed(layout: str | None, isolate_home: bool) -> str | None:
+    """The hard safety rule: never write kxkbrc when the session shares the user's HOME.
+
+    With a shared HOME the file written would be the user's *real*
+    ``~/.config/kxkbrc``, silently changing their live keyboard. A no-op when
+    ``layout`` is omitted — the honest default is to do nothing at all.
+    Returns the normalized layout (or ``None``).
+    """
+    wanted = normalize_layout(layout)
+    if wanted is None:
+        return None
+    if not isolate_home:
+        msg = (
+            "Refusing session_start layout with isolate_home=False. With a shared HOME the "
+            "session's config directory is your real KDE config, so writing kxkbrc there would "
+            "silently change your keyboard. Pass isolate_home=True (or omit layout to keep the "
+            "system layout)."
+        )
+        raise LayoutRefusedError(msg)
+    return wanted
+
+
+def kxkbrc_content(layout: str) -> str:
+    """The exact kxkbrc body KWin reads at startup (Xkb::loadKeymapFromConfig)."""
+    return f"[Layout]\nUse=true\nLayoutList={layout}\n"
+
+
+def write_kxkbrc(home_dir: Path, layout: str) -> Path:
+    """Write kxkbrc into an isolated home's config dir. Returns the file path."""
+    config_dir = home_dir / ".config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    file = config_dir / "kxkbrc"
+    file.write_text(kxkbrc_content(layout))
+    file.chmod(0o600)
+    return file
 
 
 def _remove_tree(path: Path, attempts: int = 3) -> None:
@@ -152,6 +208,10 @@ class Session:
 
         self._socket_name = config.socket_name or f"wayland-mcp-{os.getpid()}-{int(time.time())}"
 
+        # Refuse an unsafe layout BEFORE any side effect: no temp home, no
+        # spawn, and never a write to the real ~/.config/kxkbrc.
+        layout = assert_layout_allowed(config.layout, config.isolate_home)
+
         # Create isolated home directory if requested
         if config.isolate_home:
             self._home_dir = Path(tempfile.mkdtemp(prefix="kwin-mcp-home-"))
@@ -163,6 +223,13 @@ class Session:
                 ".screenshots",
             ):
                 (self._home_dir / subdir).mkdir(parents=True, exist_ok=True)
+            # Seed the keyboard config BEFORE kwin_wayland is spawned. KWin
+            # reads kxkbrc only at startup (Xkb::loadKeymapFromConfig); it does
+            # not re-read a plain file write while running (its KConfigWatcher
+            # is driven by KConfig's D-Bus notifications). Written into the
+            # ISOLATED home — that is what makes the layout change safe.
+            if layout is not None:
+                write_kxkbrc(self._home_dir, layout)
 
         # Clean up any stale socket files
         runtime_dir = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")

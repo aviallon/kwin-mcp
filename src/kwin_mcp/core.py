@@ -178,6 +178,7 @@ class AutomationEngine:
         keep_screenshots: bool = False,
         isolate_home: bool = False,
         keep_home: bool = False,
+        layout: str | None = None,
         env: dict[str, str] | None = None,
     ) -> str:
         """Start an isolated KWin Wayland session, optionally launching an app."""
@@ -194,12 +195,18 @@ class AutomationEngine:
             keep_screenshots=keep_screenshots,
             isolate_home=isolate_home,
             keep_home=keep_home,
+            layout=layout,
         )
         info = self._session.start(config)
 
         result = f"Session started. Wayland socket: {info.wayland_socket}"
         if info.home_dir:
             result += f"\nIsolated home: {info.home_dir}"
+            if layout:
+                result += (
+                    f"\nKeyboard layout: '{layout}' -> {info.home_dir / '.config' / 'kxkbrc'} "
+                    "(seeded before kwin_wayland start)"
+                )
 
         if app_command:
             cmd = shlex.split(app_command)

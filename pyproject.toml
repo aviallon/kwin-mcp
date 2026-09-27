@@ -79,6 +79,8 @@ dev = ["ruff>=0.11.0", "ty>=0.0.1", "pytest>=8.0.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Let tests import the in-tree package without an installed copy.
+pythonpath = ["src"]
 # tests/e2e drives a real KWin session; keep failures readable.
 addopts = "-ra"
 markers = ["visual: tests that require the visual QA environment"]

@@ -67,6 +67,16 @@ def session_start(
             "Files must be cleaned up manually when enabled."
         ),
     ] = False,
+    layout: Annotated[
+        str | None,
+        Field(
+            description="Keyboard layout for the session: a KDE kxkbrc LayoutList value "
+            "(e.g. 'us' or 'fr,us'). Written to the isolated home's .config/kxkbrc BEFORE "
+            "kwin_wayland starts, so the compositor reads it at startup (KWin does not re-read "
+            "kxkbrc while running). Omit to keep the system layout. Requires isolate_home=true: "
+            "with a shared HOME this would silently change the user's real keyboard."
+        ),
+    ] = None,
     env: Annotated[
         dict[str, str] | None,
         Field(description="Extra environment variables to pass to the launched app."),
@@ -86,6 +96,7 @@ def session_start(
         keep_screenshots=keep_screenshots,
         isolate_home=isolate_home,
         keep_home=keep_home,
+        layout=layout,
         env=env,
     )
 
