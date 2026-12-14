@@ -1,6 +1,6 @@
 # Containerized KWin session for end-to-end tests
 
-`e2e.Dockerfile` builds the installed-package end-to-end environment used locally and in `.github/workflows/e2e.yml`. The current suite collects 99 tests across engine-level virtual sessions, a real installed MCP server over stdio, and nested visual pixel QA.
+`e2e.Dockerfile` builds the installed-package end-to-end environment used locally and in `.github/workflows/e2e.yml`. The current suite collects 108 tests across engine-level virtual sessions, a real installed MCP server over stdio, and nested visual pixel QA.
 
 ## Reproducibility
 
@@ -103,7 +103,7 @@ Additional arguments after the image command can select a file, node ID, marker,
 | `test_installed_package.py` | Runtime-venv imports, distribution ownership, system Python dependencies, installed console entry points, and CLI help. |
 | `test_interaction_probe.py` | Installed stdio coverage for material click, scroll, drag, keyboard, touch hold, pinch, and multi-swipe options with retained state and image evidence. |
 | `test_mcp_pointer_keyboard.py` | Pointer and keyboard wrappers crossing the installed MCP stdio transport and changing application state. |
-| `test_mcp_protocol.py` | Initialization, exact names and JSON input schemas for all 31 tools, invalid argument rejection, tool-error conversion, and server survival. |
+| `test_mcp_protocol.py` | Initialization, exact names and JSON input schemas for all 39 tools, invalid argument rejection, tool-error conversion, and server survival. |
 | `test_mcp_session_observation.py` | Installed stdio session, app launch, accessibility, windows, geometry, logs, Wayland, D-Bus, focus, polling, lifecycle, and virtual screenshot-error paths. |
 | `test_mcp_touch_clipboard.py` | Clipboard and touch wrappers over installed stdio, including observable GUI changes and compositor gesture limits. |
 | `test_observation_tools.py` | Accessibility filters and depth, element queries and states, polling, multi-window focus, app logs, Wayland protocol filtering, and generic D-Bus calls. |

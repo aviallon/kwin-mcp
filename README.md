@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![CI](https://github.com/isac322/kwin-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/isac322/kwin-mcp/actions/workflows/ci.yml)
 
-A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that enables AI agents (Claude Code, Cursor, and other MCP clients) to launch, interact with, and observe any Wayland application in a fully isolated virtual KWin session -- without affecting the user's desktop. It also supports **live desktop automation** by connecting to an existing KWin session (real desktop or container) for collaborative workflows. With 31 MCP tools covering mouse, keyboard, touch, clipboard, accessibility tree inspection, screenshot capture, and window management, kwin-mcp provides everything needed for end-to-end GUI testing and desktop automation on Linux.
+A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that enables AI agents (Claude Code, Cursor, and other MCP clients) to launch, interact with, and observe any Wayland application in a fully isolated virtual KWin session -- without affecting the user's desktop. It also supports **live desktop automation** by connecting to an existing KWin session (real desktop or container) for collaborative workflows. With 39 MCP tools covering mouse, keyboard, touch, clipboard, accessibility tree inspection, region/window screenshot capture, window control, and session command execution, kwin-mcp provides everything needed for end-to-end GUI testing, game driving, and desktop automation on Linux.
 
 ## Table of Contents
 
@@ -42,7 +42,7 @@ Run end-to-end GUI tests for KDE/Qt/GTK applications in headless isolated sessio
 
 ### AI-Driven Desktop Automation
 
-Let AI agents like Claude Code autonomously operate desktop applications. The agent reads the accessibility tree to understand the UI, performs actions through 31 MCP tools, and observes the results via screenshots -- creating a complete feedback loop for any Wayland application.
+Let AI agents like Claude Code autonomously operate desktop applications. The agent reads the accessibility tree to understand the UI, performs actions through 39 MCP tools, and observes the results via screenshots -- creating a complete feedback loop for any Wayland application.
 
 ### Live Desktop Collaboration
 
@@ -191,28 +191,32 @@ kwin-mcp-cli --default-live-session
 
 ## Available Tools
 
-### Session Management (3 tools)
+### Session Management (5 tools)
 
 | Tool | Parameters | Description |
 |------|-----------|-------------|
-| `session_start` | `app_command?` `str`, `screen_width?` `int` (1920), `screen_height?` `int` (1080), `enable_clipboard?` `bool` (false), `keep_screenshots?` `bool` (false), `isolate_home?` `bool` (false), `keep_home?` `bool` (false), `env?` `dict` | Start an isolated KWin Wayland session, optionally launching an app. Set `enable_clipboard=true` to enable clipboard tools (requires `wl-clipboard`). Set `keep_screenshots=true` to preserve screenshot files after `session_stop`. Set `isolate_home=true` to create a temporary HOME with isolated XDG directories (config, data, cache, state), preventing apps from reading/writing host user settings. Set `keep_home=true` to preserve the isolated home directory after `session_stop`. Pass extra environment variables via `env`. |
+| `session_start` | `app_command?` `str`, `screen_width?` `int` (1920), `screen_height?` `int` (1080), `enable_clipboard?` `bool` (false), `keep_screenshots?` `bool` (false), `isolate_home?` `bool` (false), `keep_home?` `bool` (false), `layout?` `str`, `env?` `dict`, `kwin_binary?` `str` | Start an isolated KWin Wayland session, optionally launching an app. Checks KWin's actual compositing backend over D-Bus; if a DRM render node exists but KWin came up in QPainter software mode, it retries the next host KWin candidate (e.g. `/run/current-system/sw/bin/kwin_wayland` on NixOS) so Vulkan/OpenGL dmabuf clients work, and reports a warning if only software compositing is available. `env` applies to the whole session (KWin and launched apps), preserving graphics variables such as `VK_ICD_FILENAMES` and `LD_LIBRARY_PATH`. `kwin_binary` overrides the executable explicitly. |
 | `session_connect` | `dbus_address?` `str`, `wayland_display?` `str`, `keep_screenshots?` `bool` (false) | Connect to an existing KWin session (real desktop or container). Defaults to `$DBUS_SESSION_BUS_ADDRESS` and `$WAYLAND_DISPLAY`. Clipboard is always enabled. `session_stop` only disconnects without killing KWin or pre-existing apps. |
 | `session_stop` | _(none)_ | Stop the session and clean up. For virtual sessions: terminates KWin and all apps. For live sessions: disconnects without killing KWin or pre-existing apps. |
+| `session_env` | _(none)_ | Return the active session's connection details (Wayland socket, D-Bus address, compositor backend, screen geometry) and safe client environment variables as JSON. |
+| `session_exec` | `command` `str`, `env?` `dict`, `timeout_ms?` `int` (30000) | Run an arbitrary shell command inside the session environment (`WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, isolated HOME, graphics variables). Returns exit code + stdout/stderr; the process group is killed on timeout. |
 
 ### Observation (3 tools)
 
 | Tool | Parameters | Description |
 |------|-----------|-------------|
-| `screenshot` | `include_cursor?` `bool` (false) | Capture a screenshot of the virtual display (saved as PNG, returns file path) |
+| `screenshot` | `include_cursor?` `bool` (false), `region?` `list[int]`, `window?` `str` | Capture a screenshot of the virtual display (saved as PNG, returns path, size and pixel dimensions). `region=[x, y, width, height]` crops a screen area (Pillow crop, works on all capture backends); `window` (app/title substring) captures only that window's client area. |
 | `accessibility_tree` | `app_name?` `str`, `max_depth?` `int` (15), `role?` `str` | Get the AT-SPI2 widget tree with roles, names, states, coordinates, the text content of editors and entries (`text='...'`, capped at 200 characters), and scrollbar/slider positions (`value=current/max`). Use `role` to filter to specific element types (e.g. `"button"`, `"check box"`). Non-matching elements are hidden but their children are still traversed. |
 | `find_ui_elements` | `query` `str`, `app_name?` `str`, `states?` `list[str]` | Search for UI elements by name, role, or description (case-insensitive); matches report their text content and scrollbar/slider value when they have one. Optionally filter by AT-SPI2 states (e.g. `["focused"]`, `["active", "visible"]`). `query` can be empty when filtering by states only. |
 
-### Mouse Input (6 tools)
+### Mouse Input (8 tools)
 
 | Tool | Parameters | Description |
 |------|-----------|-------------|
 | `mouse_click` | `x` `int`, `y` `int`, `button?` `str` ("left"), `double?` `bool`, `triple?` `bool`, `modifiers?` `list[str]`, `hold_ms?` `int` (0), `screenshot_after_ms?` `list[int]` | Click at coordinates. Supports left/right/middle, single/double/triple click, modifier keys (e.g. `["ctrl", "shift"]`), and long-press via `hold_ms`. |
 | `mouse_move` | `x` `int`, `y` `int`, `screenshot_after_ms?` `list[int]` | Move the cursor (hover) to coordinates without clicking |
+| `mouse_move_relative` | `dx` `int`, `dy` `int`, `steps?` `int` (1) | Move the pointer by a relative delta using EIS relative pointer motion (camera look, pointer-locked FPS, orbit dragging with button_down/up) |
+| `cursor_position` | _(none)_ | Report the current global pointer position from KWin scripting |
 | `mouse_scroll` | `x` `int`, `y` `int`, `delta` `int`, `horizontal?` `bool`, `discrete?` `bool`, `steps?` `int` (1) | Scroll at coordinates. `delta` positive = down/right, negative = up/left. Use `discrete=true` for wheel ticks, `steps` to split into smooth increments. |
 | `mouse_drag` | `from_x` `int`, `from_y` `int`, `to_x` `int`, `to_y` `int`, `button?` `str` ("left"), `modifiers?` `list[str]`, `waypoints?` `list[[x,y,dwell_ms]]`, `screenshot_after_ms?` `list[int]` | Drag from one point to another with smooth interpolation. Supports custom `waypoints` for complex drag paths. |
 | `mouse_button_down` | `x` `int`, `y` `int`, `button?` `str` ("left") | Press a mouse button at coordinates without releasing. Use with `mouse_button_up` for manual drag control. |
@@ -224,8 +228,8 @@ kwin-mcp-cli --default-live-session
 |------|-----------|-------------|
 | `keyboard_type` | `text` `str`, `screenshot_after_ms?` `list[int]` | Type a string of text character by character (US QWERTY layout) |
 | `keyboard_type_unicode` | `text` `str`, `screenshot_after_ms?` `list[int]` | Type arbitrary Unicode text (Korean, CJK, etc.) via `wtype` or clipboard fallback (`wl-copy` + Ctrl+V). Requires `wtype` or `wl-clipboard` installed. |
-| `keyboard_key` | `key` `str`, `screenshot_after_ms?` `list[int]` | Press a key or key combination (e.g., `Return`, `ctrl+c`, `alt+F4`, `shift+Tab`) |
-| `keyboard_key_down` | `key` `str` | Press and hold a key without releasing. Useful for holding modifiers across multiple actions (e.g., hold Ctrl while clicking items). |
+| `keyboard_key` | `key` `str`, `hold_ms?` `int` (0), `screenshot_after_ms?` `list[int]` | Press a key or key combination (e.g., `Return`, `ctrl+c`, `alt+F4`, `shift+Tab`). `hold_ms` holds the key down before releasing. |
+| `keyboard_key_down` | `key` `str`, `hold_ms?` `int` (0) | Press and hold a key without releasing; useful for holding modifiers or game movement keys across calls (call it for several keys to hold them simultaneously). With `hold_ms` > 0 it presses, holds for that duration, then releases. |
 | `keyboard_key_up` | `key` `str` | Release a previously held key |
 
 ### Touch Input (4 tools)
@@ -244,14 +248,18 @@ kwin-mcp-cli --default-live-session
 | `clipboard_get` | _(none)_ | Read the current clipboard text content. Requires `enable_clipboard=true` in `session_start` and `wl-clipboard` installed. |
 | `clipboard_set` | `text` `str` | Set the clipboard text content. Same requirements as `clipboard_get`. |
 
-### Window Management (4 tools)
+### Window Management (8 tools)
 
 | Tool | Parameters | Description |
 |------|-----------|-------------|
 | `launch_app` | `command` `str`, `env?` `dict` | Launch an application inside the running session. Returns PID and log path. |
 | `list_windows` | _(none)_ | List all accessible application windows with per-window titles and active/focused state markers via AT-SPI2 |
-| `focus_window` | `app_name` `str` | Activate and raise a window by application name (case-insensitive match), via KWin scripting |
+| `window_list` | `app_name?` `str`, `title?` `str` | List KWin compositor windows with title, app id, pid, frame/client geometry and `[active]` marker (works for games/Vulkan apps without AT-SPI2) |
+| `focus_window` | `app_name` `str` | Activate and raise a window by application name/title (case-insensitive match), via KWin scripting |
 | `window_geometry` | `app_name?` `str` | Report window frame and client rectangles in **global screen coordinates** via KWin scripting. Accessibility rectangles are surface-local, so add the reported client origin before passing them to `mouse_click` / `touch_tap`. |
+| `window_move_resize` | `app_name` `str`, `x?` `int`, `y?` `int`, `width?` `int`, `height?` `int`, `title?` `str` | Move and/or resize the first matching window by writing its frame geometry through KWin scripting. Omitted fields keep current values. |
+| `window_close` | `app_name` `str`, `title?` `str` | Ask the first matching window to close (same close request as the titlebar button) |
+| `wait_for_window` | `app_name?` `str`, `title?` `str`, `timeout_ms?` `int` (5000), `poll_interval_ms?` `int` (200) | Poll KWin until a window matching app_name/title appears, or return a timeout message |
 
 ### UI Polling (1 tool)
 
@@ -276,7 +284,7 @@ Claude Code / AI Agent
   |
   |  MCP (stdio)
   v
-kwin-mcp server  (31 tools)       kwin-mcp-cli (interactive REPL)
+kwin-mcp server  (39 tools)       kwin-mcp-cli (interactive REPL)
   |                                  |
   +--- both delegate to AutomationEngine (core.py) ---+
   |
@@ -305,6 +313,11 @@ kwin-mcp server  (31 tools)       kwin-mcp-cli (interactive REPL)
   |                                |-- subprocess spawn
   |                                +-- AT-SPI2 (via PyGObject)
   |
+  |-- window_list / window_geometry / window_move_resize / window_close
+  |  focus_window / cursor_position -> KWin scripting (D-Bus)
+  |  wait_for_window --------------> KWin scripting polling
+  |
+  |-- session_env / session_exec --> session-scoped child process env
   |-- dbus_call -----------------> dbus-send (generic D-Bus)
   |-- read_app_log --------------> log file read
   +-- wayland_info --------------> wayland-info
@@ -318,6 +331,10 @@ kwin-mcp provides three layers of isolation from the host desktop:
 2. **Display isolation** -- `kwin_wayland --virtual` creates its own Wayland compositor with a virtual framebuffer. No windows appear on the host display.
 3. **Input isolation** -- Input events are injected through KWin's EIS interface into the isolated compositor only. The host desktop receives no input from kwin-mcp.
 4. **Home directory isolation** (optional) -- When `isolate_home=true` is set in `session_start`, a temporary HOME directory is created with isolated XDG directories (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`). Apps in the session cannot read or modify host user settings (e.g. `~/.config/kdeglobals`), improving test reproducibility and safety. `XDG_RUNTIME_DIR` is intentionally not isolated because the Wayland socket resides there.
+
+### Compositor and GPU Rendering
+
+The virtual session starts `kwin_wayland --virtual` and then asks KWin over D-Bus (`org.kde.kwin.Compositing.compositingType`) which backend it actually initialized. When a DRM render node exists (`/dev/dri/renderD*`) and KWin reports software QPainter compositing, the session tries the next `kwin_wayland` candidate (PATH first, then host system paths such as `/run/current-system/sw/bin`), because a software-only KWin exposes no `zwp_linux_dmabuf_v1` and makes Vulkan/OpenGL Wayland clients crash. On a host without a GPU render node the software fallback is accepted silently, as used by the container CI suite. Client environments inherit graphics variables (`VK_ICD_FILENAMES`, `LIBGL_DRIVERS_PATH`, `LD_LIBRARY_PATH`) and use the session's Wayland socket and D-Bus address; the host `DISPLAY` is removed for virtual sessions.
 
 ### Input Injection
 
@@ -484,7 +501,7 @@ uv run kwin-mcp
 
 ## End-to-End Testing
 
-The Docker suite currently collects 99 tests against the packaged application, not an editable source checkout. `docker/e2e.Dockerfile` builds a wheel and installs it into `/opt/kwin-mcp-venv` with standard `Requires-Dist` resolution: PyGObject, pycairo, and dbus-python compile from source in a builder-only stage, while `mcp`, Pillow, and the remaining dependencies resolve fresh from PyPI within the declared ranges. The suite runs both `AutomationEngine` tests and the installed `kwin-mcp` console entry point. The MCP tests initialize a real client/server session over stdio JSON-RPC.
+The Docker suite currently collects 108 tests against the packaged application, not an editable source checkout. `docker/e2e.Dockerfile` builds a wheel and installs it into `/opt/kwin-mcp-venv` with standard `Requires-Dist` resolution: PyGObject, pycairo, and dbus-python compile from source in a builder-only stage, while `mcp`, Pillow, and the remaining dependencies resolve fresh from PyPI within the declared ranges. The suite runs both `AutomationEngine` tests and the installed `kwin-mcp` console entry point. The MCP tests initialize a real client/server session over stdio JSON-RPC.
 
 Run the complete suite from the repository root:
 
@@ -502,7 +519,7 @@ scripts/run-e2e-docker.sh -- -k "visual or screenshot" -v
 Coverage includes:
 
 - virtual KWin engine tests for session lifecycle, AT-SPI2 observation, window geometry and control, EIS pointer/keyboard/touch input, clipboard, cleanup, and error handling;
-- exact input-schema checks for all 31 registered tools, plus installed-server stdio calls through every MCP wrapper;
+- exact input-schema checks for all 39 registered tools, plus installed-server stdio calls through every MCP wrapper;
 - nested visual tests that start Xvfb and a test-owned KWin compositor inside the container, connect the installed MCP server to it, and verify pixels as well as accessibility state;
 - KCalc before/after pixel transitions and a deterministic GUI probe for mouse hover, cursor inclusion, animation frame bursts, and CJK text (`GUI 검증 42`) rendered differently from a tofu control (`□□`);
 - screenshot retention and failure behavior, environment provenance, installed distribution metadata, console entry points, and process/socket cleanup.

@@ -25,11 +25,14 @@ NULLABLE_ARRAY_OF_STRINGS = ("nullable", ARRAY_OF_STRINGS)
 NULLABLE_ARRAY_OF_INTEGERS = ("nullable", ARRAY_OF_INTEGERS)
 NULLABLE_ARRAY_OF_INTEGER_ARRAYS = ("nullable", ARRAY_OF_INTEGER_ARRAYS)
 NULLABLE_STRING_OBJECT = ("nullable", STRING_OBJECT)
+NULLABLE_STRING = ("nullable", "string")
+NULLABLE_INTEGER = ("nullable", "integer")
 
 EXPECTED_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
     "accessibility_tree": frozenset(),
     "clipboard_get": frozenset(),
     "clipboard_set": frozenset({"text"}),
+    "cursor_position": frozenset(),
     "dbus_call": frozenset({"service", "path", "interface", "method"}),
     "find_ui_elements": frozenset({"query"}),
     "focus_window": frozenset({"app_name"}),
@@ -45,10 +48,13 @@ EXPECTED_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
     "mouse_click": frozenset({"x", "y"}),
     "mouse_drag": frozenset({"from_x", "from_y", "to_x", "to_y"}),
     "mouse_move": frozenset({"x", "y"}),
+    "mouse_move_relative": frozenset({"dx", "dy"}),
     "mouse_scroll": frozenset({"x", "y", "delta"}),
     "read_app_log": frozenset({"pid"}),
     "screenshot": frozenset(),
     "session_connect": frozenset(),
+    "session_env": frozenset(),
+    "session_exec": frozenset({"command"}),
     "session_start": frozenset(),
     "session_stop": frozenset(),
     "touch_multi_swipe": frozenset({"from_x", "from_y", "to_x", "to_y"}),
@@ -56,8 +62,12 @@ EXPECTED_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
     "touch_swipe": frozenset({"from_x", "from_y", "to_x", "to_y"}),
     "touch_tap": frozenset({"x", "y"}),
     "wait_for_element": frozenset({"query"}),
+    "wait_for_window": frozenset(),
     "wayland_info": frozenset(),
+    "window_close": frozenset({"app_name"}),
     "window_geometry": frozenset(),
+    "window_list": frozenset(),
+    "window_move_resize": frozenset({"app_name"}),
 }
 
 EXPECTED_TOOL_PROPERTIES: dict[str, dict[str, tuple[object, object]]] = {
@@ -68,6 +78,7 @@ EXPECTED_TOOL_PROPERTIES: dict[str, dict[str, tuple[object, object]]] = {
     },
     "clipboard_get": {},
     "clipboard_set": {"text": ("string", NO_DEFAULT)},
+    "cursor_position": {},
     "dbus_call": {
         "service": ("string", NO_DEFAULT),
         "path": ("string", NO_DEFAULT),
@@ -83,9 +94,13 @@ EXPECTED_TOOL_PROPERTIES: dict[str, dict[str, tuple[object, object]]] = {
     "focus_window": {"app_name": ("string", NO_DEFAULT)},
     "keyboard_key": {
         "key": ("string", NO_DEFAULT),
+        "hold_ms": ("integer", 0),
         "screenshot_after_ms": (NULLABLE_ARRAY_OF_INTEGERS, None),
     },
-    "keyboard_key_down": {"key": ("string", NO_DEFAULT)},
+    "keyboard_key_down": {
+        "key": ("string", NO_DEFAULT),
+        "hold_ms": ("integer", 0),
+    },
     "keyboard_key_up": {"key": ("string", NO_DEFAULT)},
     "keyboard_type": {
         "text": ("string", NO_DEFAULT),
@@ -135,6 +150,11 @@ EXPECTED_TOOL_PROPERTIES: dict[str, dict[str, tuple[object, object]]] = {
         "y": ("integer", NO_DEFAULT),
         "screenshot_after_ms": (NULLABLE_ARRAY_OF_INTEGERS, None),
     },
+    "mouse_move_relative": {
+        "dx": ("integer", NO_DEFAULT),
+        "dy": ("integer", NO_DEFAULT),
+        "steps": ("integer", 1),
+    },
     "mouse_scroll": {
         "x": ("integer", NO_DEFAULT),
         "y": ("integer", NO_DEFAULT),
@@ -147,11 +167,21 @@ EXPECTED_TOOL_PROPERTIES: dict[str, dict[str, tuple[object, object]]] = {
         "pid": ("integer", NO_DEFAULT),
         "last_n_lines": ("integer", 50),
     },
-    "screenshot": {"include_cursor": ("boolean", False)},
+    "screenshot": {
+        "include_cursor": ("boolean", False),
+        "region": (NULLABLE_ARRAY_OF_INTEGERS, None),
+        "window": ("string", ""),
+    },
     "session_connect": {
         "dbus_address": ("string", ""),
         "wayland_display": ("string", ""),
         "keep_screenshots": ("boolean", False),
+    },
+    "session_env": {},
+    "session_exec": {
+        "command": ("string", NO_DEFAULT),
+        "env": (NULLABLE_STRING_OBJECT, None),
+        "timeout_ms": ("integer", 30000),
     },
     "session_start": {
         "app_command": ("string", ""),
@@ -161,7 +191,9 @@ EXPECTED_TOOL_PROPERTIES: dict[str, dict[str, tuple[object, object]]] = {
         "keep_screenshots": ("boolean", False),
         "isolate_home": ("boolean", False),
         "keep_home": ("boolean", False),
+        "layout": (NULLABLE_STRING, None),
         "env": (NULLABLE_STRING_OBJECT, None),
+        "kwin_binary": (NULLABLE_STRING, None),
     },
     "session_stop": {},
     "touch_multi_swipe": {
@@ -202,8 +234,30 @@ EXPECTED_TOOL_PROPERTIES: dict[str, dict[str, tuple[object, object]]] = {
         "poll_interval_ms": ("integer", 200),
         "expected_states": (NULLABLE_ARRAY_OF_STRINGS, None),
     },
+    "wait_for_window": {
+        "app_name": ("string", ""),
+        "title": ("string", ""),
+        "timeout_ms": ("integer", 5000),
+        "poll_interval_ms": ("integer", 200),
+    },
     "wayland_info": {"filter_protocol": ("string", "")},
+    "window_close": {
+        "app_name": ("string", NO_DEFAULT),
+        "title": ("string", ""),
+    },
     "window_geometry": {"app_name": ("string", "")},
+    "window_list": {
+        "app_name": ("string", ""),
+        "title": ("string", ""),
+    },
+    "window_move_resize": {
+        "app_name": ("string", NO_DEFAULT),
+        "x": (NULLABLE_INTEGER, None),
+        "y": (NULLABLE_INTEGER, None),
+        "width": (NULLABLE_INTEGER, None),
+        "height": (NULLABLE_INTEGER, None),
+        "title": ("string", ""),
+    },
 }
 
 
@@ -253,7 +307,7 @@ def _result_text(result: CallToolResult) -> str:
 
 @pytest.mark.anyio
 async def test_installed_server_initializes_and_registers_exact_tool_schemas() -> None:
-    assert len(EXPECTED_TOOL_NAMES) == 31
+    assert len(EXPECTED_TOOL_NAMES) == 39
     assert frozenset(EXPECTED_REQUIRED_FIELDS) == EXPECTED_TOOL_NAMES
     assert frozenset(EXPECTED_TOOL_PROPERTIES) == EXPECTED_TOOL_NAMES
 
@@ -348,7 +402,7 @@ async def test_default_live_session_switches_session_tool_recommendations() -> N
         response = await client.session.list_tools()
 
     names = [tool.name for tool in response.tools]
-    assert len(names) == len(set(names)) == 31
+    assert len(names) == len(set(names)) == 39
     assert frozenset(names) == EXPECTED_TOOL_NAMES
     tools = {tool.name: tool for tool in response.tools}
 

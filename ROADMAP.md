@@ -171,3 +171,16 @@ Triple isolation ensures no impact on the host desktop:
 - [x] Run native CI jobs on `ubuntu-24.04` amd64 and `ubuntu-24.04-arm` arm64 without privileged, GPU, or device flags
 - [x] Keep the exact-virtual ScreenShot2 success case explicitly skipped because that backend does not return captures; verify its error path and prove screenshot success through nested X11 `scrot`
 - **Done**: Code, MCP transport, GUI pixels, teardown, and retained provenance are exercised in one installed-package Docker run
+
+### M14: GPU Rendering + Game/Harness Capabilities ✅
+- [x] Detect KWin's actual compositing backend over D-Bus (`/Compositor` → `org.kde.kwin.Compositing.compositingType`) after virtual-session startup
+- [x] Retry the next host `kwin_wayland` candidate when a DRM render node exists but KWin fell back to QPainter software compositing; keep software fallback without a GPU and report a warning
+- [x] Support `kwin_binary` override in `session_start`; pass session `env` to the whole session (KWin + apps) and preserve graphics env vars (`VK_ICD_FILENAMES`, `LIBGL_DRIVERS_PATH`, `LD_LIBRARY_PATH`), removing host `DISPLAY`
+- [x] Add `mouse_move_relative` (EIS relative pointer device) and `cursor_position`
+- [x] Add `hold_ms` to `keyboard_key` / `keyboard_key_down`, with simultaneous held keys across calls
+- [x] Add compositor window control: `window_list`, `window_move_resize`, `window_close`, `wait_for_window`
+- [x] Add `session_env` and bounded `session_exec` (session-scoped command execution with timeout killing the process group)
+- [x] Add `screenshot(region=...)` and `screenshot(window=...)` cropping with reported pixel dimensions
+- [x] Add `tests/e2e/test_vulkan_gpu.py` (GPU/Vulkan dmabuf regression, skips without GPU/ICD) and `tests/e2e/test_harness_capabilities.py`, plus unit coverage for candidate selection
+- **Total tools**: 31 → 39
+

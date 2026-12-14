@@ -7,13 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Game/harness capabilities (tool count 31 → 39): `mouse_move_relative` (EIS relative pointer motion on KWin's separate relative-pointer device, for pointer-locked FPS cameras and orbit drags), `cursor_position`, `window_list` (compositor windows with title, app id, pid, geometry and active marker), `window_move_resize`, `window_close`, `wait_for_window`, `session_env` (session connection details and safe client environment as JSON) and `session_exec` (run an arbitrary bounded shell command inside the session environment, killing its process group on timeout).
+- `keyboard_key` and `keyboard_key_down` accept `hold_ms` for held presses; multiple keys can be held simultaneously with repeated `keyboard_key_down` calls. `screenshot` accepts `region=[x, y, width, height]` for cropped capture and `window` (app/title substring) for window-only client-area capture, and reports pixel dimensions.
+- `session_start` accepts `kwin_binary` to override the compositor executable, and its `env` argument now applies to the whole session (kwin_wayland and every launched app), not only the initial app. The result reports the selected compositor path, its `compositingType` and the screen size.
+
 ### Changed
 
 - `docker/e2e.Dockerfile` no longer exports hashed requirements from `uv.lock`. The built wheel is installed with standard `Requires-Dist` resolution: all Python dependencies resolve fresh from the package index within the declared ranges, so their versions can vary between image builds. PyGObject, pycairo, and dbus-python compile from source in a builder-only stage, and the runtime image adds only the `libgirepository-2.0-0` shared library. The dev dependency group is installed separately from `pyproject.toml`. The Debian base-image digest and dated APT snapshot remain pinned, and `uv.lock` continues to pin development environments outside the container.
+- Virtual session startup now verifies KWin's actual rendering backend over D-Bus after startup. When a DRM render node is present but KWin came up in QPainter software compositing (no `zwp_linux_dmabuf_v1`), it retries the next host `kwin_wayland` candidate (e.g. `/run/current-system/sw/bin/kwin_wayland` on NixOS, whose closure matches the host glibc/Mesa stack) before accepting a software session and reporting a warning. Hosts without a GPU render node still fall back to software cleanly.
+- `session_start` now passes its `env` mapping to `SessionConfig.extra_env` so KWin and all launched apps inherit it; `launch_app` builds its environment through `Session.client_env()`, which preserves graphics variables (`VK_ICD_FILENAMES`, `LIBGL_DRIVERS_PATH`, `LD_LIBRARY_PATH`) and removes the host `DISPLAY` for virtual sessions.
+- EIS client now registers KWin's separate relative pointer device (`EI_DEVICE_CAP_POINTER`), waits for its resume and starts emulating it, and closes every distinct EIS device exactly once.
+- README, CHANGELOG, ROADMAP and plugin skill documentation updated for the new window/session tools and GPU compositor selection.
 
 ### Fixed
 
 - E2E test helpers now declare explicit type annotations — tuple return types, fixture keyword arguments, and startup stderr handles — so the suite type-checks under the current `ty` release; test behavior and count are unchanged.
+- GPU-accelerated Vulkan/OpenGL Wayland clients no longer crash (vkcube SIGSEGV, Bevy/wgpu `ERROR_SURFACE_LOST_KHR` swapchain panic) in a kwin-mcp virtual session: the session selected a bundled KWin built against an older glibc (6.7.4, glibc 2.42) which failed to create a GBM device with the host Mesa (`GLIBC_2.43 not found`) and fell back to QPainter, dropping `zwp_linux_dmabuf_v1`. Session startup now detects that software-with-GPU state and retries with the host system KWin, reporting `Compositor: <path> (compositing: gl2)`.
 
 ## [0.8.0] - 2026-09-24
 

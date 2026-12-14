@@ -152,6 +152,7 @@ def test_no_layout_writes_nothing(spawned):
         session.stop()
 
     assert spawned.calls[0]["kxkbrc_exists"] is False
+    assert info.home_dir is not None
     assert not (info.home_dir / ".config" / "kxkbrc").exists()
 
 
@@ -202,8 +203,9 @@ def test_engine_session_start_passes_layout_through(spawned):
     not.
     """
     core = pytest.importorskip("kwin_mcp.core")
-    with patch("kwin_mcp.core.time.sleep"), patch(
-        "kwin_mcp.core.InputBackend", side_effect=RuntimeError("no bus in unit test")
+    with (
+        patch("kwin_mcp.core.time.sleep"),
+        patch("kwin_mcp.core.InputBackend", side_effect=RuntimeError("no bus in unit test")),
     ):
         engine = core.AutomationEngine()
         out = engine.session_start(isolate_home=True, layout="us")

@@ -26,12 +26,37 @@ _READER_JOIN_TIMEOUT_S = 1.0
 _SUBPROCESS_CAPTURE_TIMEOUT_S = 10.0
 
 
+def _apply_region(path: Path, region: tuple[int, int, int, int]) -> None:
+    """Crop a captured PNG to (x, y, width, height) in place, validating bounds."""
+    from PIL import Image
+
+    x, y, width, height = region
+    with Image.open(path) as image:
+        image.load()
+        image_width, image_height = image.size
+        if x < 0 or y < 0 or width <= 0 or height <= 0:
+            msg = (
+                f"Invalid screenshot region {region}: "
+                "coordinates must be non-negative and size positive"
+            )
+            raise RuntimeError(msg)
+        if x + width > image_width or y + height > image_height:
+            msg = (
+                f"Screenshot region {region} exceeds captured image "
+                f"size {image_width}x{image_height}"
+            )
+            raise RuntimeError(msg)
+        cropped = image.crop((x, y, x + width, y + height))
+    cropped.save(path, "PNG")
+
+
 def capture_screenshot_to_file(
     dbus_address: str = "",
     wayland_socket: str = "",
     *,
     include_cursor: bool = False,
     output_dir: Path | None = None,
+    region: tuple[int, int, int, int] | None = None,
 ) -> Path:
     """Capture a screenshot and save to a file.
 
@@ -40,6 +65,7 @@ def capture_screenshot_to_file(
         wayland_socket: Wayland socket name for the isolated session.
         include_cursor: Whether to include the mouse cursor.
         output_dir: Directory to save the screenshot. Uses /tmp if not specified.
+        region: Optional (x, y, width, height) crop applied to the capture.
 
     Returns:
         Absolute path of the saved PNG file.
@@ -57,17 +83,22 @@ def capture_screenshot_to_file(
     if x11_selected:
         try:
             _capture_via_scrot(output_path, include_cursor=include_cursor)
+            if region is not None:
+                _apply_region(output_path, region)
             return output_path
         except RuntimeError as exc:
             x11_error = exc
 
     # Default path: KWin ScreenShot2 D-Bus, then Spectacle.
     try:
-        return capture_screenshot_dbus(
+        captured = capture_screenshot_dbus(
             dbus_address,
             output_path,
             include_cursor=include_cursor,
         )
+        if region is not None:
+            _apply_region(captured, region)
+        return captured
     except (dbus.DBusException, RuntimeError) as dbus_exc:
         try:
             _capture_via_spectacle(
@@ -76,6 +107,8 @@ def capture_screenshot_to_file(
                 output_path=output_path,
                 include_cursor=include_cursor,
             )
+            if region is not None:
+                _apply_region(output_path, region)
             return output_path
         except RuntimeError as spectacle_exc:
             if not x11_enabled:
@@ -89,6 +122,8 @@ def capture_screenshot_to_file(
             if x11_error is None:
                 try:
                     _capture_via_scrot(output_path, include_cursor=include_cursor)
+                    if region is not None:
+                        _apply_region(output_path, region)
                     return output_path
                 except RuntimeError as exc:
                     x11_error = exc

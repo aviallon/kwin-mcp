@@ -6,10 +6,12 @@ Can be used directly from the CLI or wrapped by the MCP server.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -17,6 +19,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import cast
 
 from kwin_mcp.input import InputBackend, MouseButton
 from kwin_mcp.screenshot import capture_frame_burst, capture_screenshot_to_file
@@ -80,23 +83,7 @@ class AutomationEngine:
 
     def _session_env(self) -> dict[str, str]:
         """Build environment dict for tools that need the isolated session."""
-        session = self._get_session()
-        env = {**os.environ}
-        info = session.info
-        if info:
-            if info.dbus_address:
-                env["DBUS_SESSION_BUS_ADDRESS"] = info.dbus_address
-            env["WAYLAND_DISPLAY"] = info.wayland_socket
-            if info.home_dir:
-                home = str(info.home_dir)
-                env["HOME"] = home
-                env["XDG_CONFIG_HOME"] = str(info.home_dir / ".config")
-                env["XDG_DATA_HOME"] = str(info.home_dir / ".local" / "share")
-                env["XDG_CACHE_HOME"] = str(info.home_dir / ".cache")
-                env["XDG_STATE_HOME"] = str(info.home_dir / ".local" / "state")
-        env["QT_QPA_PLATFORM"] = "wayland"
-        env.pop("DISPLAY", None)
-        return env
+        return self._get_session().client_env()
 
     def _run_atspi(self, op: str, **kwargs: object) -> dict:
         """Run an AT-SPI2 query in a subprocess with the isolated session's D-Bus address.
@@ -180,6 +167,7 @@ class AutomationEngine:
         keep_home: bool = False,
         layout: str | None = None,
         env: dict[str, str] | None = None,
+        kwin_binary: str | None = None,
     ) -> str:
         """Start an isolated KWin Wayland session, optionally launching an app."""
         if self._session is not None and self._session.is_running:
@@ -196,10 +184,24 @@ class AutomationEngine:
             isolate_home=isolate_home,
             keep_home=keep_home,
             layout=layout,
+            kwin_binary=kwin_binary,
+            extra_env=dict(env or {}),
         )
         info = self._session.start(config)
 
         result = f"Session started. Wayland socket: {info.wayland_socket}"
+        result += f"\nScreen: {info.screen_width}x{info.screen_height}"
+        if info.kwin_binary:
+            result += (
+                f"\nCompositor: {info.kwin_binary} "
+                f"(compositing: {info.compositing_type or 'unknown'})"
+            )
+        if info.gpu_render_node and info.compositing_type in ("qpainter", "none"):
+            result += (
+                f"\nCompositor warning: GPU render node {info.gpu_render_node} is present but "
+                f"KWin fell back to software compositing ({info.compositing_type}); "
+                "GPU-accelerated Wayland clients (Vulkan/OpenGL dmabuf) will fail."
+            )
         if info.home_dir:
             result += f"\nIsolated home: {info.home_dir}"
             if layout:
@@ -342,24 +344,159 @@ class AutomationEngine:
 
         return "Disconnected from live session." if is_live else "Session stopped."
 
-    # ── Screenshot / Accessibility ────────────────────────────────────────
+    def session_env(self) -> str:
+        """Return the session's connection details and client environment as JSON.
 
-    def screenshot(self, include_cursor: bool = False) -> str:
-        """Capture a screenshot of the isolated session."""
+        Only session-scoped and graphics variables are exposed, never the full
+        host environment (which may carry credentials).
+        """
         session = self._get_session()
         info = session.info
         if info is None:
             msg = "No session info available"
             raise RuntimeError(msg)
 
+        env = session.client_env()
+        safe_keys = {
+            "WAYLAND_DISPLAY",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "XDG_RUNTIME_DIR",
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+            "QT_QPA_PLATFORM",
+            "DISPLAY",
+            "VK_ICD_FILENAMES",
+            "VK_DRIVER_FILES",
+            "LIBGL_DRIVERS_PATH",
+            "LD_LIBRARY_PATH",
+        } | set(info.extra_env)
+        payload: dict[str, object] = {
+            "wayland_socket": info.wayland_socket,
+            "dbus_address": info.dbus_address,
+            "kwin_pid": info.kwin_pid,
+            "kwin_binary": info.kwin_binary,
+            "compositing_type": info.compositing_type,
+            "gpu_render_node": info.gpu_render_node,
+            "screen": {"width": info.screen_width, "height": info.screen_height},
+            "home_dir": str(info.home_dir) if info.home_dir else None,
+            "env": {key: env[key] for key in sorted(safe_keys) if key in env},
+        }
+        return json.dumps(payload, indent=2)
+
+    def session_exec(
+        self,
+        command: str,
+        env: dict[str, str] | None = None,
+        timeout_ms: int = 30000,
+    ) -> str:
+        """Run an arbitrary shell command inside the session environment.
+
+        The command inherits the session's WAYLAND_DISPLAY, D-Bus bus, XDG
+        runtime directory, isolated HOME and graphics variables. It is bounded
+        by timeout_ms; on expiry the whole command process group is killed.
+        """
+        if timeout_ms <= 0:
+            msg = "timeout_ms must be positive"
+            raise ValueError(msg)
+        self._get_session()
+        cmd_env = self._session_env()
+        if env:
+            cmd_env.update(env)
+
+        proc = subprocess.Popen(
+            ["/bin/sh", "-c", command],
+            env=cmd_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        timed_out = False
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_ms / 1000.0)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            stdout, stderr = proc.communicate()
+
+        limit = 100_000
+        lines: list[str] = []
+        if timed_out:
+            lines.append(f"Command timed out after {timeout_ms}ms and was killed.")
+        lines.append(f"Exit code: {proc.returncode}")
+        if stdout:
+            lines.append("STDOUT:")
+            lines.append(stdout[:limit].rstrip("\n"))
+        if stderr:
+            lines.append("STDERR:")
+            lines.append(stderr[:limit].rstrip("\n"))
+        if len(stdout) > limit or len(stderr) > limit:
+            lines.append("(output truncated)")
+        return "\n".join(lines)
+
+    # ── Screenshot / Accessibility ────────────────────────────────────────
+
+    def screenshot(
+        self,
+        include_cursor: bool = False,
+        region: list[int] | None = None,
+        window: str = "",
+    ) -> str:
+        """Capture a screenshot, a screen region, or a single window's client area."""
+        session = self._get_session()
+        info = session.info
+        if info is None:
+            msg = "No session info available"
+            raise RuntimeError(msg)
+        if region is not None and window:
+            msg = "Pass either region or window, not both"
+            raise ValueError(msg)
+
+        crop: tuple[int, int, int, int] | None = None
+        if window:
+            resp = self._run_kwin_query({"app_name": window})
+            if not resp["ok"]:
+                msg = f"Window geometry unavailable: {resp['error']}"
+                raise RuntimeError(msg)
+            windows = resp["result"]
+            if not windows:
+                msg = f"No windows found for '{window}'"
+                raise ValueError(msg)
+            client = windows[0]["client"]
+            crop = (
+                int(client["x"]),
+                int(client["y"]),
+                int(client["width"]),
+                int(client["height"]),
+            )
+        elif region is not None:
+            if len(region) != 4:
+                msg = "region must be [x, y, width, height]"
+                raise ValueError(msg)
+            x, y, width, height = (int(v) for v in region)
+            if width <= 0 or height <= 0:
+                msg = "region width and height must be positive"
+                raise ValueError(msg)
+            crop = (x, y, width, height)
+
         path = capture_screenshot_to_file(
             dbus_address=info.dbus_address,
             wayland_socket=info.wayland_socket,
             include_cursor=include_cursor,
             output_dir=info.screenshot_dir,
+            region=crop,
         )
         size_kb = path.stat().st_size / 1024
-        return f"Screenshot saved: {path} ({size_kb:.1f} KB)"
+        from PIL import Image
+
+        with Image.open(path) as image:
+            width_px, height_px = image.size
+        return f"Screenshot saved: {path} ({size_kb:.1f} KB, {width_px}x{height_px} px)"
 
     def accessibility_tree(self, app_name: str = "", max_depth: int = 15, role: str = "") -> str:
         """Get the accessibility tree of apps in the isolated session."""
@@ -444,6 +581,24 @@ class AutomationEngine:
         inp.mouse_move(x, y)
         result = f"Mouse moved to ({x}, {y})"
         return self._with_frame_capture(result, screenshot_after_ms)
+
+    def mouse_move_relative(self, dx: int, dy: int, steps: int = 1) -> str:
+        """Move the pointer by a relative delta (camera look / pointer lock)."""
+        inp = self._get_input()
+        inp.mouse_move_relative(dx, dy, steps=steps)
+        desc = f"Mouse moved relative by ({dx}, {dy})"
+        if steps > 1:
+            desc += f" in {steps} steps"
+        return desc
+
+    def cursor_position(self) -> str:
+        """Report the current global pointer position from KWin."""
+        self._get_session()
+        resp = self._run_kwin_query({"op": "cursor"})
+        if not resp["ok"]:
+            return f"Cursor position unavailable: {resp['error']}"
+        x, y = resp["result"]
+        return f"Cursor position: ({x:g}, {y:g})"
 
     def mouse_scroll(
         self,
@@ -547,18 +702,23 @@ class AutomationEngine:
     def keyboard_key(
         self,
         key: str,
+        hold_ms: int = 0,
         screenshot_after_ms: list[int] | None = None,
     ) -> str:
         """Press and release a key or key combination."""
         inp = self._get_input()
-        inp.keyboard_key(key)
+        inp.keyboard_key(key, hold_ms=hold_ms)
         result = f"Pressed: {key}"
+        if hold_ms > 0:
+            result += f" (held {hold_ms}ms)"
         return self._with_frame_capture(result, screenshot_after_ms)
 
-    def keyboard_key_down(self, key: str) -> str:
-        """Press and hold a key without releasing."""
+    def keyboard_key_down(self, key: str, hold_ms: int = 0) -> str:
+        """Press and hold a key; with hold_ms, release after that duration."""
         inp = self._get_input()
-        inp.keyboard_key_down(key)
+        inp.keyboard_key_down(key, hold_ms=hold_ms)
+        if hold_ms > 0:
+            return f"Key held: {key} ({hold_ms}ms)"
         return f"Key down: {key}"
 
     def keyboard_key_up(self, key: str) -> str:
@@ -786,6 +946,131 @@ class AutomationEngine:
             return f"Failed to focus '{app_name}': {resp['error']}"
         activated = str(resp["result"]).strip()
         return f"Focused: {activated}" if activated else f"No window matches '{app_name}'."
+
+    @staticmethod
+    def _format_windows(windows: list[dict[str, object]]) -> str:
+        lines = [f"Windows ({len(windows)}):"]
+        for window in windows:
+            frame = cast("dict[str, int]", window["frame"])
+            client = cast("dict[str, int]", window["client"])
+            flags = " [active]" if window.get("active") else ""
+            lines.append(
+                f'- {window["app"]} "{window["caption"]}" '
+                f"pid={window.get('pid', 0)}{flags}\n"
+                f"    frame:  ({frame['x']}, {frame['y']}, {frame['width']}x{frame['height']})\n"
+                f"    client: ({client['x']}, {client['y']}, "
+                f"{client['width']}x{client['height']})"
+            )
+        return "\n".join(lines)
+
+    def window_list(self, app_name: str = "", title: str = "") -> str:
+        """List compositor windows with pid, title, app_id, geometry and active state."""
+        self._get_session()
+        resp = self._run_kwin_query({"app_name": app_name, "title": title})
+        if not resp["ok"]:
+            return f"Window list unavailable: {resp['error']}"
+        windows = resp["result"]
+        if not windows:
+            criteria = []
+            if app_name:
+                criteria.append(f"app_name='{app_name}'")
+            if title:
+                criteria.append(f"title='{title}'")
+            if criteria:
+                return f"No windows found matching {', '.join(criteria)}."
+            return "No windows found."
+        return self._format_windows(windows)
+
+    def window_move_resize(
+        self,
+        app_name: str,
+        x: int | None = None,
+        y: int | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        title: str = "",
+    ) -> str:
+        """Move and/or resize the first window matching app_name (or title)."""
+        self._get_session()
+        if x is None and y is None and width is None and height is None:
+            msg = "Provide at least one of x, y, width, height"
+            raise ValueError(msg)
+        if app_name == "" and title == "":
+            msg = "Provide app_name or title to select a window"
+            raise ValueError(msg)
+        if (width is not None and width <= 0) or (height is not None and height <= 0):
+            msg = "width and height must be positive"
+            raise ValueError(msg)
+        resp = self._run_kwin_query(
+            {
+                "op": "move_resize",
+                "app_name": app_name,
+                "title": title,
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+            }
+        )
+        if not resp["ok"]:
+            return f"Failed to move/resize '{app_name or title}': {resp['error']}"
+        matched = str(resp["result"]).strip()
+        if not matched:
+            return f"No window matches '{app_name or title}'."
+        changes = []
+        if x is not None:
+            changes.append(f"x={x}")
+        if y is not None:
+            changes.append(f"y={y}")
+        if width is not None:
+            changes.append(f"width={width}")
+        if height is not None:
+            changes.append(f"height={height}")
+        return f"Moved/resized: {matched} ({', '.join(changes)})"
+
+    def window_close(self, app_name: str, title: str = "") -> str:
+        """Ask the first window matching app_name (or title) to close."""
+        self._get_session()
+        if app_name == "" and title == "":
+            msg = "Provide app_name or title to select a window"
+            raise ValueError(msg)
+        resp = self._run_kwin_query({"op": "close", "app_name": app_name, "title": title})
+        if not resp["ok"]:
+            return f"Failed to close '{app_name or title}': {resp['error']}"
+        closed = str(resp["result"]).strip()
+        return f"Closed: {closed}" if closed else f"No window matches '{app_name or title}'."
+
+    def wait_for_window(
+        self,
+        app_name: str = "",
+        title: str = "",
+        timeout_ms: int = 5000,
+        poll_interval_ms: int = 200,
+    ) -> str:
+        """Poll KWin until a window matching app_name/title appears or timeout expires."""
+        self._get_session()
+        if app_name == "" and title == "":
+            msg = "Provide app_name or title to wait for"
+            raise ValueError(msg)
+        deadline = time.monotonic() + max(timeout_ms, 0) / 1000.0
+        poll_seconds = max(poll_interval_ms, 10) / 1000.0
+        while True:
+            resp = self._run_kwin_query({"app_name": app_name, "title": title})
+            if resp["ok"] and resp["result"]:
+                return self._format_windows(resp["result"])
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                criteria = []
+                if app_name:
+                    criteria.append(f"app_name='{app_name}'")
+                if title:
+                    criteria.append(f"title='{title}'")
+                detail = f" ({resp['error']})" if not resp["ok"] else ""
+                return (
+                    f"Timed out after {timeout_ms}ms waiting for window "
+                    f"{', '.join(criteria)}{detail}"
+                )
+            time.sleep(min(poll_seconds, remaining))
 
     def window_geometry(self, app_name: str = "") -> str:
         """Report window positions in global screen coordinates.

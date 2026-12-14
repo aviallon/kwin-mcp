@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, "src")
 
-from kwin_mcp.core import AutomationEngine  # noqa: E402
+from kwin_mcp.core import AutomationEngine
 
 RUNS = int(sys.argv[1]) if len(sys.argv) > 1 else 3
 APP = sys.argv[2] if len(sys.argv) > 2 else ""

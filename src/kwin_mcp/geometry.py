@@ -1,9 +1,10 @@
-"""Global window geometry via KWin scripting.
+"""Global window geometry and control via KWin scripting.
 
 AT-SPI2 reports surface-local coordinates because a Wayland client cannot know
 where the compositor placed it, so element rectangles from `find_ui_elements`
 and `accessibility_tree` cannot be clicked directly. KWin does know, and its
-scripting engine can hand the numbers back over D-Bus.
+scripting engine can hand the numbers back over D-Bus. The same scripting bridge
+also activates, moves/resizes, closes windows and reads the cursor position.
 
 The query runs in a subprocess (like the AT-SPI2 queries in `accessibility.py`)
 so the GLib main loop it needs never touches the caller's process.
@@ -34,7 +35,7 @@ _RECORD_SEPARATOR = "\x1e"
 
 # KWin scripts run in a sandboxed QJSEngine with no file or socket access, so
 # callDBus back into this process is the only way out.
-_SCRIPT = f"""
+_LIST_SCRIPT = f"""
 var out = [];
 var windows = workspace.windowList();
 for (var i = 0; i < windows.length; i++) {{
@@ -45,7 +46,7 @@ for (var i = 0; i < windows.length; i++) {{
     var f = w.frameGeometry;
     var c = w.clientGeometry;
     out.push([
-        w.resourceClass, w.caption,
+        w.resourceClass, w.caption, String(w.pid), w.active ? "1" : "0",
         f.x, f.y, f.width, f.height,
         c.x, c.y, c.width, c.height
     ].join({_FIELD_SEPARATOR!r}));
@@ -57,23 +58,93 @@ callDBus("{SINK_NAME}", "{SINK_PATH}", "{SINK_NAME}", "Report",
 # Activation must go through KWin too: AT-SPI's grab_focus does not raise or
 # activate windows on Wayland, so focus_window used to report success while the
 # previously active window kept both focus and the foreground.
-_ACTIVATE_SCRIPT_TEMPLATE = """
+_MATCH_PREAMBLE = """
 var needle = {needle};
+var titleNeedle = {title_needle};
+function matches(w) {{
+    var app = String(w.resourceClass).toLowerCase();
+    var caption = String(w.caption).toLowerCase();
+    if (needle !== "" && (app + " " + caption).indexOf(needle) === -1) {{
+        return false;
+    }}
+    if (titleNeedle !== "" && caption.indexOf(titleNeedle) === -1) {{
+        return false;
+    }}
+    return true;
+}}
+"""
+
+_ACTIVATE_SCRIPT_TEMPLATE = (
+    _MATCH_PREAMBLE
+    + """
 var activated = "";
 var windows = workspace.windowList();
 for (var i = 0; i < windows.length; i++) {{
     var w = windows[i];
-    if (!w.normalWindow) {{
+    if (!w.normalWindow || !matches(w)) {{
         continue;
     }}
-    var haystack = (w.resourceClass + " " + w.caption).toLowerCase();
-    if (haystack.indexOf(needle) !== -1) {{
-        workspace.activeWindow = w;
-        activated = w.resourceClass + " " + w.caption;
-        break;
-    }}
+    workspace.activeWindow = w;
+    activated = w.resourceClass + " " + w.caption;
+    break;
 }}
 callDBus("{sink}", "{path}", "{sink}", "Report", activated);
+"""
+)
+
+_MOVE_RESIZE_SCRIPT_TEMPLATE = (
+    _MATCH_PREAMBLE
+    + """
+var newX = {new_x};
+var newY = {new_y};
+var newW = {new_width};
+var newH = {new_height};
+var result = "";
+var windows = workspace.windowList();
+for (var i = 0; i < windows.length; i++) {{
+    var w = windows[i];
+    if (!w.normalWindow || !matches(w)) {{
+        continue;
+    }}
+    var f = w.frameGeometry;
+    var nx = newX !== null ? newX : f.x;
+    var ny = newY !== null ? newY : f.y;
+    var nw = newW !== null ? newW : f.width;
+    var nh = newH !== null ? newH : f.height;
+    var r = workspace.clientArea(KWin.FullArea, w);
+    r.x = nx;
+    r.y = ny;
+    r.width = nw;
+    r.height = nh;
+    w.frameGeometry = r;
+    result = w.resourceClass + " " + w.caption;
+    break;
+}}
+callDBus("{sink}", "{path}", "{sink}", "Report", result);
+"""
+)
+
+_CLOSE_SCRIPT_TEMPLATE = (
+    _MATCH_PREAMBLE
+    + """
+var closed = "";
+var windows = workspace.windowList();
+for (var i = 0; i < windows.length; i++) {{
+    var w = windows[i];
+    if (!w.normalWindow || !matches(w)) {{
+        continue;
+    }}
+    closed = w.resourceClass + " " + w.caption;
+    w.closeWindow();
+    break;
+}}
+callDBus("{sink}", "{path}", "{sink}", "Report", closed);
+"""
+)
+
+_CURSOR_SCRIPT = f"""
+var p = workspace.cursorPos;
+callDBus("{SINK_NAME}", "{SINK_PATH}", "{SINK_NAME}", "Report", p.x + "," + p.y);
 """
 
 
@@ -83,13 +154,15 @@ def _parse(payload: str) -> list[dict[str, object]]:
         if not record:
             continue
         fields = record.split(_FIELD_SEPARATOR)
-        if len(fields) != 10:
+        if len(fields) != 12:
             continue
-        app, caption, fx, fy, fw, fh, cx, cy, cw, ch = fields
+        app, caption, pid, active, fx, fy, fw, fh, cx, cy, cw, ch = fields
         windows.append(
             {
                 "app": app,
                 "caption": caption,
+                "pid": int(pid),
+                "active": active == "1",
                 "frame": {"x": int(fx), "y": int(fy), "width": int(fw), "height": int(fh)},
                 "client": {"x": int(cx), "y": int(cy), "width": int(cw), "height": int(ch)},
             }
@@ -146,21 +219,72 @@ def run_kwin_script(js_source: str, timeout: float = 5.0) -> str:
     return received[0]
 
 
-def query(app_name: str = "", timeout: float = 5.0) -> list[dict[str, object]]:
-    """Ask KWin for the geometry of every normal window."""
-    windows = _parse(run_kwin_script(_SCRIPT, timeout))
-    if app_name:
-        needle = app_name.lower()
-        windows = [w for w in windows if needle in str(w["app"]).lower()]
+def query(app_name: str = "", title: str = "", timeout: float = 5.0) -> list[dict[str, object]]:
+    """Ask KWin for the geometry, pid and active state of every normal window."""
+    windows = _parse(run_kwin_script(_LIST_SCRIPT, timeout))
+    app_needle = app_name.lower()
+    title_needle = title.lower()
+    if app_needle:
+        windows = [
+            w
+            for w in windows
+            if app_needle in str(w["app"]).lower() or app_needle in str(w["caption"]).lower()
+        ]
+    if title_needle:
+        windows = [w for w in windows if title_needle in str(w["caption"]).lower()]
     return windows
 
 
-def activate(app_name: str, timeout: float = 5.0) -> str:
+def activate(app_name: str = "", title: str = "", timeout: float = 5.0) -> str:
     """Activate the first window whose app name or caption matches."""
     script = _ACTIVATE_SCRIPT_TEMPLATE.format(
-        needle=json.dumps(app_name.lower()), sink=SINK_NAME, path=SINK_PATH
+        needle=json.dumps(app_name.lower()),
+        title_needle=json.dumps(title.lower()),
+        sink=SINK_NAME,
+        path=SINK_PATH,
     )
     return run_kwin_script(script, timeout)
+
+
+def move_resize(
+    app_name: str = "",
+    title: str = "",
+    x: int | None = None,
+    y: int | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    timeout: float = 5.0,
+) -> str:
+    """Move and/or resize the first matching window by setting its frame geometry."""
+    script = _MOVE_RESIZE_SCRIPT_TEMPLATE.format(
+        needle=json.dumps(app_name.lower()),
+        title_needle=json.dumps(title.lower()),
+        new_x=json.dumps(x),
+        new_y=json.dumps(y),
+        new_width=json.dumps(width),
+        new_height=json.dumps(height),
+        sink=SINK_NAME,
+        path=SINK_PATH,
+    )
+    return run_kwin_script(script, timeout)
+
+
+def close(app_name: str = "", title: str = "", timeout: float = 5.0) -> str:
+    """Ask the first matching window to close."""
+    script = _CLOSE_SCRIPT_TEMPLATE.format(
+        needle=json.dumps(app_name.lower()),
+        title_needle=json.dumps(title.lower()),
+        sink=SINK_NAME,
+        path=SINK_PATH,
+    )
+    return run_kwin_script(script, timeout)
+
+
+def cursor_position(timeout: float = 5.0) -> tuple[float, float]:
+    """Return the global pointer position reported by KWin."""
+    raw = run_kwin_script(_CURSOR_SCRIPT, timeout)
+    x_text, y_text = raw.split(",", 1)
+    return float(x_text), float(y_text)
 
 
 def main() -> None:
@@ -169,12 +293,33 @@ def main() -> None:
         request = json.loads(sys.stdin.read() or "{}")
     except json.JSONDecodeError:
         request = {}
+    app_name = str(request.get("app_name", ""))
+    title = str(request.get("title", ""))
+    op = request.get("op")
     try:
-        if request.get("op") == "activate":
-            print(json.dumps({"ok": True, "result": activate(str(request.get("app_name", "")))}))
-            return
-        print(json.dumps({"ok": True, "result": query(app_name=str(request.get("app_name", "")))}))
-    except (RuntimeError, dbus.DBusException) as exc:
+        if op == "activate":
+            result: object = activate(app_name, title=title)
+        elif op == "move_resize":
+            x = request.get("x")
+            y = request.get("y")
+            width = request.get("width")
+            height = request.get("height")
+            result = move_resize(
+                app_name,
+                title=title,
+                x=None if x is None else int(x),
+                y=None if y is None else int(y),
+                width=None if width is None else int(width),
+                height=None if height is None else int(height),
+            )
+        elif op == "close":
+            result = close(app_name, title=title)
+        elif op == "cursor":
+            result = list(cursor_position())
+        else:
+            result = query(app_name=app_name, title=title)
+        print(json.dumps({"ok": True, "result": result}))
+    except (RuntimeError, ValueError, dbus.DBusException) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}))
 
 
