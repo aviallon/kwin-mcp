@@ -1,0 +1,58 @@
+# Focus/typing scenario: launch KWrite, open a new document with a key
+# combination (auto-waiting for KWrite to be the active window), type text
+# with a per-key delay, and assert the editor's accessibility text.
+name = "focus-typing"
+description = "KWrite accepts typed text after an auto-waited focus and key combo"
+
+[vars]
+message = "hello kwin scenario"
+
+[session]
+width = 1280
+height = 800
+app = "kwrite"
+isolate_home = true
+# Keyboard injection uses US keycodes; seed the session layout to match.
+layout = "us"
+env = { LC_ALL = "C", LANG = "C" }
+
+[[steps]]
+name = "wait_for_window"
+action = "wait_for_window"
+app = "kwrite"
+timeout = 20000
+
+[[steps]]
+name = "new_document"
+action = "key"
+key = "ctrl+n"
+app = "kwrite"
+timeout = 10000
+
+[[steps]]
+name = "type_message"
+action = "type"
+text = "${message}"
+app = "kwrite"
+delay_ms = 20
+
+[[steps]]
+name = "expect_editor_text"
+action = "expect_element"
+app = "kwrite"
+role = "^text$"
+states = ["focused"]
+text = "^${message}$"
+timeout = 10000
+
+[[steps]]
+name = "list_windows"
+action = "window_list"
+app = "kwrite"
+save_as = "windows"
+
+[[steps]]
+name = "expect_window_listed"
+action = "expect_value"
+var = "windows"
+contains = "kwrite"

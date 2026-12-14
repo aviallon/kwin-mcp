@@ -1,0 +1,64 @@
+# Calculator scenario: launch KCalc in an isolated virtual KWin session,
+# click 2 + 3 = by accessible button names, assert the display reads 5,
+# and keep a screenshot of the result.
+name = "calculator"
+description = "KCalc computes 2 + 3 = 5 through real EIS mouse clicks"
+
+[vars]
+expected = "5"
+
+[session]
+width = 1280
+height = 800
+app = "kcalc"
+# Deterministic English accessibility names regardless of host locale.
+env = { LC_ALL = "C", LANG = "C" }
+
+[[steps]]
+name = "wait_for_window"
+action = "wait_for_window"
+app = "kcalc"
+title = "KCalc"
+timeout = 15000
+save_as = "window"
+
+[[steps]]
+name = "click_two"
+action = "click"
+element = { app = "kcalc", role = "^button$", name = "^Two$" }
+timeout = 15000
+
+[[steps]]
+name = "click_add"
+action = "click"
+element = { app = "kcalc", role = "^button$", name = "^Add$" }
+
+[[steps]]
+name = "click_three"
+action = "click"
+element = { app = "kcalc", role = "^button$", name = "^Three$" }
+
+[[steps]]
+name = "click_equals"
+action = "click"
+element = { app = "kcalc", role = "^button$", name = "^Equals$" }
+
+[[steps]]
+name = "expect_display"
+action = "expect_element"
+app = "kcalc"
+role = "^text$"
+text = "^${expected}$"
+timeout = 10000
+
+[[steps]]
+name = "expect_window"
+action = "expect_window"
+app = "kcalc"
+title = "^KCalc$"
+
+[[steps]]
+name = "display"
+action = "screenshot"
+window = "kcalc"
+include_cursor = false

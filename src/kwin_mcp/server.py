@@ -16,6 +16,7 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
 from kwin_mcp.core import AutomationEngine
+from kwin_mcp.scenario import run_scenario, validate_scenario
 
 mcp = FastMCP("kwin-mcp")
 _engine = AutomationEngine()
@@ -1023,6 +1024,85 @@ def wayland_info(
     return _engine.wayland_info(filter_protocol=filter_protocol)
 
 
+@mcp.tool()
+def scenario_validate(
+    path: Annotated[
+        str,
+        Field(description="Path to a .toml or .json scenario file."),
+    ] = "",
+    scenario: Annotated[
+        dict[str, object] | None,
+        Field(
+            description="Inline scenario document (TOML-equivalent object); use instead of path."
+        ),
+    ] = None,
+) -> str:
+    """Validate a scripted scenario without running it.
+
+    Provide either a file path or an inline scenario object. Returns the
+    scenario name and step count, or raises a tool error naming the offending
+    key or step when the document is malformed.
+    """
+    if bool(path) == (scenario is not None):
+        msg = "Provide exactly one of 'path' or 'scenario'"
+        raise ValueError(msg)
+    source: str | dict[str, object] = scenario if scenario is not None else path
+    validated = validate_scenario(source)
+    return (
+        f"Scenario {validated.name!r} is valid: "
+        f"{len(validated.steps)} step(s), {len(validated.teardown)} teardown step(s)"
+    )
+
+
+@mcp.tool()
+def scenario_run(
+    path: Annotated[
+        str,
+        Field(description="Path to a .toml or .json scenario file."),
+    ] = "",
+    scenario: Annotated[
+        dict[str, object] | None,
+        Field(
+            description="Inline scenario document (TOML-equivalent object); use instead of path."
+        ),
+    ] = None,
+    artifacts_dir: Annotated[
+        str,
+        Field(description="Exact artifacts directory for this run (default: scenario base/runs)."),
+    ] = "",
+    vars: Annotated[  # noqa: A002 - MCP schema name requested by the scenario CLI design
+        dict[str, str] | None,
+        Field(description="Variable overrides merged over the scenario's [vars] table."),
+    ] = None,
+    fail_fast: Annotated[
+        bool,
+        Field(description="Stop after the first failing main step (teardown still runs)."),
+    ] = True,
+) -> str:
+    """Run a scripted scenario in an isolated virtual KWin session.
+
+    Provide either a file path or an inline scenario object. The runner starts
+    the session, executes actions and auto-waiting assertions, always tears the
+    session down, and writes report.json, report.txt and screenshots to the
+    artifacts directory. Returns the summary text and artifact paths; a failed
+    or interrupted scenario raises a tool error carrying the same summary.
+    """
+    if bool(path) == (scenario is not None):
+        msg = "Provide exactly one of 'path' or 'scenario'"
+        raise ValueError(msg)
+    source: str | dict[str, object] = scenario if scenario is not None else path
+    report = run_scenario(
+        source,
+        overrides=vars,
+        artifacts_dir=artifacts_dir or None,
+        fail_fast=fail_fast,
+    )
+    summary = report.summary_text()
+    if not report.ok:
+        raise RuntimeError(summary)
+    return summary
+
+
 def _apply_live_session_mode() -> None:
     """Swap tool descriptions when --default-live-session is active."""
     if not _live_session_mode:
@@ -1046,11 +1126,15 @@ def _apply_live_session_mode() -> None:
 
 
 def main() -> None:
-    """Run the MCP server.
+    """Run the MCP server, or the scenario CLI for ``kwin-mcp scenario ...``.
 
     Supports ``--default-live-session`` flag to make session_connect the default
     session tool instead of session_start.
     """
+    if len(sys.argv) > 1 and sys.argv[1] == "scenario":
+        from kwin_mcp.scenario_cli import main as scenario_main
+
+        raise SystemExit(scenario_main(sys.argv[1:]))
     # Remove our custom flag before MCP framework parses args
     if "--default-live-session" in sys.argv:
         sys.argv.remove("--default-live-session")
