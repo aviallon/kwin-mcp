@@ -39,6 +39,7 @@ class ElementInfo:
     value_max: float | None
     children_count: int
     depth: int
+    app_name: str = ""
 
 
 def get_accessibility_tree(
@@ -110,7 +111,15 @@ def find_elements(
         if app_name and app_name.lower() not in name.lower():
             continue
 
-        _search_element(app, query_lower, results, depth=0, max_depth=15, required_states=states)
+        _search_element(
+            app,
+            query_lower,
+            results,
+            depth=0,
+            max_depth=15,
+            required_states=states,
+            app_name=name,
+        )
 
     return results
 
@@ -243,12 +252,14 @@ def _search_element(
     depth: int,
     max_depth: int,
     required_states: list[str] | None = None,
+    app_name: str = "",
 ) -> None:
     """Recursively search for elements matching the query and/or required states."""
     if depth > max_depth:
         return
 
     info = _extract_info(element, depth)
+    info.app_name = app_name
 
     # Check if element matches query (empty query matches everything)
     query_match = (
@@ -267,7 +278,15 @@ def _search_element(
     for i in range(info.children_count):
         child = element.get_child_at_index(i)
         if child is not None:
-            _search_element(child, query, results, depth + 1, max_depth, required_states)
+            _search_element(
+                child,
+                query,
+                results,
+                depth + 1,
+                max_depth,
+                required_states,
+                app_name=app_name,
+            )
 
 
 def _extract_info(element: Atspi.Accessible, depth: int) -> ElementInfo:

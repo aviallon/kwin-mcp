@@ -184,3 +184,11 @@ Triple isolation ensures no impact on the host desktop:
 - [x] Add `tests/e2e/test_vulkan_gpu.py` (GPU/Vulkan dmabuf regression, skips without GPU/ICD) and `tests/e2e/test_harness_capabilities.py`, plus unit coverage for candidate selection
 - **Total tools**: 31 → 39
 
+### M15: Playwright-style Scripted Scenario Suite ✅
+- [x] Declarative TOML/JSON scenario format (`name`, `description`, `vars` with `${var}`/`${env:NAME}`, `[session]`, `[[steps]]`, `[[teardown]]`, `artifacts_dir`, `trace`) parsed with stdlib `tomllib` (no new dependency)
+- [x] Scenario actions reusing `AutomationEngine`: session/launch, windows, pointer, keyboard, touch, clipboard, screenshot, exec, sleep, plus auto-waiting `wait_for`/`expect_element`/`expect_text`/`expect_window`/`expect_value`/`expect_exit_code`/`expect_screenshot_changed`/`expect_pixel`
+- [x] Auto-wait target resolution through AT-SPI2 + KWin client origin with per-step timeouts, `save_as` values, `always`/teardown cleanup, guaranteed session stop (failure and SIGINT), and automatic failure screenshots
+- [x] Machine-readable `report.json` + `report.txt`, trace screenshots named per step, `kwin_mcp.scenario` Python API (`validate_scenario`, `run_scenario`), CLI `kwin-mcp scenario run|validate|actions`, MCP tools `scenario_run`/`scenario_validate`
+- [x] Example scenarios (`examples/scenarios/calculator.toml`, `focus-typing.toml`), unit tests with a fake engine, and e2e coverage (real sessions, CLI, MCP stdio)
+- **Total tools**: 39 → 41
+

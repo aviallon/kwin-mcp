@@ -24,7 +24,9 @@ STRING_OBJECT = ("object", "string")
 NULLABLE_ARRAY_OF_STRINGS = ("nullable", ARRAY_OF_STRINGS)
 NULLABLE_ARRAY_OF_INTEGERS = ("nullable", ARRAY_OF_INTEGERS)
 NULLABLE_ARRAY_OF_INTEGER_ARRAYS = ("nullable", ARRAY_OF_INTEGER_ARRAYS)
+ANY_OBJECT = "object-any"
 NULLABLE_STRING_OBJECT = ("nullable", STRING_OBJECT)
+NULLABLE_ANY_OBJECT = ("nullable", ANY_OBJECT)
 NULLABLE_STRING = ("nullable", "string")
 NULLABLE_INTEGER = ("nullable", "integer")
 
@@ -51,6 +53,8 @@ EXPECTED_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
     "mouse_move_relative": frozenset({"dx", "dy"}),
     "mouse_scroll": frozenset({"x", "y", "delta"}),
     "read_app_log": frozenset({"pid"}),
+    "scenario_run": frozenset(),
+    "scenario_validate": frozenset(),
     "screenshot": frozenset(),
     "session_connect": frozenset(),
     "session_env": frozenset(),
@@ -167,6 +171,17 @@ EXPECTED_TOOL_PROPERTIES: dict[str, dict[str, tuple[object, object]]] = {
         "pid": ("integer", NO_DEFAULT),
         "last_n_lines": ("integer", 50),
     },
+    "scenario_run": {
+        "path": ("string", ""),
+        "scenario": (NULLABLE_ANY_OBJECT, None),
+        "artifacts_dir": ("string", ""),
+        "vars": (NULLABLE_STRING_OBJECT, None),
+        "fail_fast": ("boolean", True),
+    },
+    "scenario_validate": {
+        "path": ("string", ""),
+        "scenario": (NULLABLE_ANY_OBJECT, None),
+    },
     "screenshot": {
         "include_cursor": ("boolean", False),
         "region": (NULLABLE_ARRAY_OF_INTEGERS, None),
@@ -267,7 +282,11 @@ def _assert_json_type(
     context: tuple[str, str],
 ) -> None:
     if isinstance(expected_type, str):
-        assert property_schema.get("type") == expected_type, (context, property_schema)
+        if expected_type == ANY_OBJECT:
+            assert property_schema.get("type") == "object", (context, property_schema)
+            assert property_schema.get("additionalProperties") is True, (context, property_schema)
+        else:
+            assert property_schema.get("type") == expected_type, (context, property_schema)
         assert "anyOf" not in property_schema, (context, property_schema)
         return
 
@@ -307,7 +326,7 @@ def _result_text(result: CallToolResult) -> str:
 
 @pytest.mark.anyio
 async def test_installed_server_initializes_and_registers_exact_tool_schemas() -> None:
-    assert len(EXPECTED_TOOL_NAMES) == 39
+    assert len(EXPECTED_TOOL_NAMES) == 41
     assert frozenset(EXPECTED_REQUIRED_FIELDS) == EXPECTED_TOOL_NAMES
     assert frozenset(EXPECTED_TOOL_PROPERTIES) == EXPECTED_TOOL_NAMES
 
@@ -402,7 +421,7 @@ async def test_default_live_session_switches_session_tool_recommendations() -> N
         response = await client.session.list_tools()
 
     names = [tool.name for tool in response.tools]
-    assert len(names) == len(set(names)) == 39
+    assert len(names) == len(set(names)) == 41
     assert frozenset(names) == EXPECTED_TOOL_NAMES
     tools = {tool.name: tool for tool in response.tools}
 

@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
@@ -53,6 +54,16 @@ _INSTALL_HINTS: dict[str, str] = {
 }
 
 
+@dataclass
+class ExecResult:
+    """Raw outcome of a command run inside the session environment."""
+
+    exit_code: int | None
+    stdout: str
+    stderr: str
+    timed_out: bool
+
+
 class AutomationEngine:
     """Core automation engine encapsulating all tool logic.
 
@@ -66,6 +77,19 @@ class AutomationEngine:
         self._clipboard_enabled: bool = False
         self._wl_copy_proc: subprocess.Popen[bytes] | None = None
         self._keep_screenshots: bool = False
+
+    @property
+    def has_active_session(self) -> bool:
+        """Whether a session is currently running on this engine."""
+        return self._session is not None and self._session.is_running
+
+    @property
+    def compositing_type(self) -> str:
+        """Compositing backend reported by the active session (empty if running none)."""
+        if self._session is None:
+            return ""
+        info = self._session.info
+        return info.compositing_type if info is not None else ""
 
     # ── Private helpers ───────────────────────────────────────────────────
 
@@ -386,18 +410,13 @@ class AutomationEngine:
         }
         return json.dumps(payload, indent=2)
 
-    def session_exec(
+    def run_in_session(
         self,
         command: str,
         env: dict[str, str] | None = None,
         timeout_ms: int = 30000,
-    ) -> str:
-        """Run an arbitrary shell command inside the session environment.
-
-        The command inherits the session's WAYLAND_DISPLAY, D-Bus bus, XDG
-        runtime directory, isolated HOME and graphics variables. It is bounded
-        by timeout_ms; on expiry the whole command process group is killed.
-        """
+    ) -> ExecResult:
+        """Run a shell command inside the session environment and return its raw result."""
         if timeout_ms <= 0:
             msg = "timeout_ms must be positive"
             raise ValueError(msg)
@@ -424,30 +443,52 @@ class AutomationEngine:
                 os.killpg(proc.pid, signal.SIGKILL)
             stdout, stderr = proc.communicate()
 
+        return ExecResult(
+            exit_code=proc.returncode,
+            stdout=stdout,
+            stderr=stderr,
+            timed_out=timed_out,
+        )
+
+    def session_exec(
+        self,
+        command: str,
+        env: dict[str, str] | None = None,
+        timeout_ms: int = 30000,
+    ) -> str:
+        """Run an arbitrary shell command inside the session environment.
+
+        The command inherits the session's WAYLAND_DISPLAY, D-Bus bus, XDG
+        runtime directory, isolated HOME and graphics variables. It is bounded
+        by timeout_ms; on expiry the whole command process group is killed.
+        """
+        result = self.run_in_session(command, env=env, timeout_ms=timeout_ms)
+
         limit = 100_000
         lines: list[str] = []
-        if timed_out:
+        if result.timed_out:
             lines.append(f"Command timed out after {timeout_ms}ms and was killed.")
-        lines.append(f"Exit code: {proc.returncode}")
-        if stdout:
+        lines.append(f"Exit code: {result.exit_code}")
+        if result.stdout:
             lines.append("STDOUT:")
-            lines.append(stdout[:limit].rstrip("\n"))
-        if stderr:
+            lines.append(result.stdout[:limit].rstrip("\n"))
+        if result.stderr:
             lines.append("STDERR:")
-            lines.append(stderr[:limit].rstrip("\n"))
-        if len(stdout) > limit or len(stderr) > limit:
+            lines.append(result.stderr[:limit].rstrip("\n"))
+        if len(result.stdout) > limit or len(result.stderr) > limit:
             lines.append("(output truncated)")
         return "\n".join(lines)
 
     # ── Screenshot / Accessibility ────────────────────────────────────────
 
-    def screenshot(
+    def capture_screenshot(
         self,
         include_cursor: bool = False,
         region: list[int] | None = None,
         window: str = "",
-    ) -> str:
-        """Capture a screenshot, a screen region, or a single window's client area."""
+        destination: Path | None = None,
+    ) -> Path:
+        """Capture a screenshot and return its path, optionally copying it to `destination`."""
         session = self._get_session()
         info = session.info
         if info is None:
@@ -491,12 +532,41 @@ class AutomationEngine:
             output_dir=info.screenshot_dir,
             region=crop,
         )
+        if destination is not None:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.resolve() != path.resolve():
+                shutil.copyfile(path, destination)
+            return destination
+        return path
+
+    def screenshot(
+        self,
+        include_cursor: bool = False,
+        region: list[int] | None = None,
+        window: str = "",
+    ) -> str:
+        """Capture a screenshot, a screen region, or a single window's client area."""
+        path = self.capture_screenshot(include_cursor=include_cursor, region=region, window=window)
         size_kb = path.stat().st_size / 1024
         from PIL import Image
 
         with Image.open(path) as image:
             width_px, height_px = image.size
         return f"Screenshot saved: {path} ({size_kb:.1f} KB, {width_px}x{height_px} px)"
+
+    def query_elements(
+        self,
+        query: str = "",
+        app_name: str = "",
+        states: list[str] | None = None,
+    ) -> list[dict[str, object]]:
+        """Return structured AT-SPI2 element records for the active session."""
+        self._get_session()
+        resp = self._run_atspi("find", query=query, app_name=app_name, states=states)
+        if not resp.get("ok", True):
+            msg = f"AT-SPI2 query failed: {resp.get('error', 'unknown error')}"
+            raise RuntimeError(msg)
+        return cast("list[dict[str, object]]", resp["result"])
 
     def accessibility_tree(self, app_name: str = "", max_depth: int = 15, role: str = "") -> str:
         """Get the accessibility tree of apps in the isolated session."""
@@ -913,6 +983,19 @@ class AutomationEngine:
         resp = self._run_atspi("list_windows")
         return resp["result"]
 
+    def query_windows(
+        self,
+        app_name: str = "",
+        title: str = "",
+    ) -> list[dict[str, object]]:
+        """Return structured KWin window records for the active session."""
+        self._get_session()
+        resp = self._run_kwin_query({"app_name": app_name, "title": title})
+        if not resp["ok"]:
+            msg = f"Window query failed: {resp['error']}"
+            raise RuntimeError(msg)
+        return cast("list[dict[str, object]]", resp["result"])
+
     def _run_kwin_query(self, request: dict[str, object]) -> dict:
         """Run a KWin scripting query in a subprocess bound to the session bus."""
         try:
@@ -933,15 +1016,15 @@ class AutomationEngine:
         except json.JSONDecodeError:
             return {"ok": False, "error": f"invalid JSON: {result.stdout[:200]}"}
 
-    def focus_window(self, app_name: str) -> str:
-        """Activate a window by application name.
+    def focus_window(self, app_name: str, title: str = "") -> str:
+        """Activate a window by application name (and optional title substring).
 
         Activation goes through KWin: AT-SPI2's grab_focus neither raises nor
         activates windows on Wayland, so it reported success while the previously
         active window kept both focus and the foreground.
         """
         self._get_session()
-        resp = self._run_kwin_query({"op": "activate", "app_name": app_name})
+        resp = self._run_kwin_query({"op": "activate", "app_name": app_name, "title": title})
         if not resp["ok"]:
             return f"Failed to focus '{app_name}': {resp['error']}"
         activated = str(resp["result"]).strip()

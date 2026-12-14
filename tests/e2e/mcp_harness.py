@@ -42,6 +42,8 @@ EXPECTED_TOOL_NAMES: frozenset[str] = frozenset(
         "mouse_move_relative",
         "mouse_scroll",
         "read_app_log",
+        "scenario_run",
+        "scenario_validate",
         "screenshot",
         "session_connect",
         "session_env",

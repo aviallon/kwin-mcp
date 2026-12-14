@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![CI](https://github.com/isac322/kwin-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/isac322/kwin-mcp/actions/workflows/ci.yml)
 
-A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that enables AI agents (Claude Code, Cursor, and other MCP clients) to launch, interact with, and observe any Wayland application in a fully isolated virtual KWin session -- without affecting the user's desktop. It also supports **live desktop automation** by connecting to an existing KWin session (real desktop or container) for collaborative workflows. With 39 MCP tools covering mouse, keyboard, touch, clipboard, accessibility tree inspection, region/window screenshot capture, window control, and session command execution, kwin-mcp provides everything needed for end-to-end GUI testing, game driving, and desktop automation on Linux.
+A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that enables AI agents (Claude Code, Cursor, and other MCP clients) to launch, interact with, and observe any Wayland application in a fully isolated virtual KWin session -- without affecting the user's desktop. It also supports **live desktop automation** by connecting to an existing KWin session (real desktop or container) for collaborative workflows. With 41 MCP tools covering mouse, keyboard, touch, clipboard, accessibility tree inspection, region/window screenshot capture, window control, session command execution, and a Playwright-style scripted scenario runner, kwin-mcp provides everything needed for end-to-end GUI testing, game driving, and desktop automation on Linux.
 
 ## Table of Contents
 
@@ -17,6 +17,7 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that e
 - [Quick Start](#quick-start)
 - [Configuration](#configuration)
 - [Available Tools](#available-tools)
+- [Scripted Scenarios (Playwright-style)](#scripted-scenarios-playwright-style)
 - [How It Works](#how-it-works)
 - [System Requirements](#system-requirements)
 - [Installation](#installation)
@@ -42,7 +43,11 @@ Run end-to-end GUI tests for KDE/Qt/GTK applications in headless isolated sessio
 
 ### AI-Driven Desktop Automation
 
-Let AI agents like Claude Code autonomously operate desktop applications. The agent reads the accessibility tree to understand the UI, performs actions through 39 MCP tools, and observes the results via screenshots -- creating a complete feedback loop for any Wayland application.
+Let AI agents like Claude Code autonomously operate desktop applications. The agent reads the accessibility tree to understand the UI, performs actions through 41 MCP tools, and observes the results via screenshots -- creating a complete feedback loop for any Wayland application.
+
+### Scripted GUI Scenarios
+
+Describe a reproducible GUI test as a declarative TOML file: launch an app in an isolated virtual KWin session, run auto-waiting actions and assertions, save screenshots, and collect a JSON report. Run it from the CLI (`kwin-mcp scenario run`), an MCP tool (`scenario_run`), or Python/pytest (`run_scenario`). See [Scripted Scenarios](#scripted-scenarios-playwright-style).
 
 ### Live Desktop Collaboration
 
@@ -267,6 +272,13 @@ kwin-mcp-cli --default-live-session
 |------|-----------|-------------|
 | `wait_for_element` | `query` `str`, `app_name?` `str`, `timeout_ms?` `int` (5000), `poll_interval_ms?` `int` (200), `expected_states?` `list[str]` | Poll the accessibility tree until an element matching the query and/or states appears or timeout expires. Use `expected_states` to wait for state changes (e.g. `["active"]`, `["checked"]`). `query` can be empty when waiting for state changes only. |
 
+### Scripted Scenarios (2 tools)
+
+| Tool | Parameters | Description |
+|------|-----------|-------------|
+| `scenario_run` | `path?` `str`, `scenario?` `dict`, `artifacts_dir?` `str`, `vars?` `dict`, `fail_fast?` `bool` (true) | Validate and run a declarative TOML/JSON scenario in an isolated virtual KWin session. Starts and always stops the session, auto-waits each target/assertion with per-step timeouts, writes `report.json`, `report.txt` and screenshots to the artifacts directory, and returns the summary text. A failed or interrupted scenario returns a tool error carrying the same summary. Provide exactly one of `path` or inline `scenario`. |
+| `scenario_validate` | `path?` `str`, `scenario?` `dict` | Validate a scenario file or inline scenario object without running it. Returns the scenario name and step counts, or a tool error naming the offending key or step. |
+
 ### Advanced (3 tools)
 
 | Tool | Parameters | Description |
@@ -277,6 +289,146 @@ kwin-mcp-cli --default-live-session
 
 > **Frame capture:** Many action tools accept an optional `screenshot_after_ms` parameter (e.g., `[0, 50, 100, 200, 500]`) that captures screenshots at specified delays (in milliseconds) after the action completes. This is useful for observing transient UI states like hover effects, click animations, and menu transitions without extra MCP round-trips. Frame capture uses the fast KWin ScreenShot2 D-Bus interface (~30-70ms per frame).
 
+## Scripted Scenarios (Playwright-style)
+
+A scenario is a declarative sequence of GUI actions and Playwright-style expectations that runs an app in an isolated virtual KWin session, fails with clear diagnostics, and writes machine-readable artifacts — designed for CI and pytest.
+
+**Format choice: TOML via the standard library `tomllib`** (JSON files are also accepted). TOML needs no new runtime dependency, so the wheel, Nix package, and Docker image stay unchanged; it is already the project's metadata format and is human-readable. YAML was rejected because PyYAML would have to be added to `pyproject.toml`, `uv.lock`, `nix/package.nix`, and the Docker wheel install.
+
+### Scenario file reference
+
+Top-level keys:
+
+| Key | Meaning |
+|-----|---------|
+| `name`, `description` | Scenario identity (name defaults to the file stem). |
+| `vars` | Default variables; `${var}` is interpolated in strings, and `${env:NAME}` reads an environment variable (fails clearly when unset). `--var k=v` / `vars` overrides them. |
+| `[session]` | Virtual session: `width`, `height`, `app` (launch command), `env` table, `isolate_home`, `layout` (requires `isolate_home = true`), `enable_clipboard`, `kwin_binary`, `keep_screenshots`, `keep_home`. The session is started automatically before steps unless the steps contain an explicit `session_start`. |
+| `[[steps]]` | Ordered steps. Common keys: `action` (required), `name`, `description`, `timeout` (ms, bounded), `save_as` (store a result in `${save_as}` and `<save_as>.<extra>`), `always` (defer to teardown and run even after a failure). |
+| `[[teardown]]` | Steps that always run after main steps, even on failure or SIGINT. The runner also stops any session still active in a `finally` block. |
+| `artifacts_dir` | Base directory for runs (default `./.kwin-scenario`); each run creates a timestamped `<base>/<run-id>/` unless an exact directory is supplied. |
+| `trace` | Capture an automatic step screenshot (`NN_<step>.png`) when hardware compositing is available (default `true`; skipped with a recorded reason on software compositing). |
+
+**Actions** (all reuse `AutomationEngine`):
+
+| Group | Actions |
+|-------|---------|
+| Session | `session_start`, `session_stop`, `launch_app`, `sleep`, `exec` (captures stdout, stderr and exit code), `cursor_position`, `clipboard_set`, `clipboard_get` |
+| Windows | `wait_for_window`, `window_list`, `window_geometry`, `window_focus`, `window_resize`, `window_close` |
+| Pointer | `click`, `double_click`, `move`, `mouse_down`, `mouse_up`, `drag`, `relative_move`, `scroll` |
+| Keyboard | `type` (optional `delay_ms`, `unicode`, focus `app`), `key`, `key_down`, `key_up`, `key_hold`, all with optional `app` focus auto-wait |
+| Touch | `touch_tap`, `touch_swipe` |
+| Capture | `screenshot` (optional `window`, `region`, `include_cursor`; step `name` names the file) |
+| Assertions | `wait_for`, `expect_element`, `expect_text`, `expect_window`, `expect_value`, `expect_exit_code`, `expect_screenshot_changed`, `expect_pixel` |
+
+Element targets use a selector: `app` (case-insensitive AT-SPI2 app substring), `role`/`name`/`description`/`text` (case-insensitive regexes), `states`, `visible`, `enabled`, `index`, and optional `window_app` for KWin origin lookup. On `click`/`move`/`drag`/`scroll`/`touch_*` pass a nested `element = { ... }`; they resolve the element's centre plus the window's client origin from KWin, retrying until the step timeout. `wait_for`/`expect_element` accept flat selector fields plus `element = { ... }`; step metadata `name`/`description` stay metadata, so element name/description regexes go in the nested selector. `click`/`scroll`/`touch_tap` accept either `element` or `x`/`y`; `drag`/`touch_swipe` accept `*_element` or `*_x`/`*_y` per endpoint.
+
+**Auto-wait semantics:** every action or assertion that resolves a window or element polls until its `timeout` (default 5000 ms; 30000 ms for `exec`) instead of failing immediately. On timeout the failure records the step index, action, target selector/patterns, elapsed time and last observation, and saves `failure_<NN>_<step>.png` into the artifacts directory. Main steps are fail-fast by default (`--continue-on-failure` / `fail_fast=false` keeps going); `always` and `teardown` steps always run.
+
+**Artifacts and report:** `report.json` records scenario name/path, status (`passed` / `failed` / `interrupted`), per-step action/status/duration/detail/error/saved values/artifacts, resolved variables, saved outputs and the error block; `report.txt` is the human-readable summary. Saved outputs include `exec` stdout (trailing newlines stripped) plus `<name>.exit_code` and `<name>.stderr`, `screenshot` paths, `cursor_position` as `x,y`, element centres as `x,y` with element extras, and window caption plus app/pid/geometry extras. Step screenshots are named `NN_<step-name-or-action>.png`; explicit failure screenshots are `failure_<NN>_<name>.png`.
+
+### Complete example
+
+`examples/scenarios/calculator.toml` (runnable with KCalc):
+
+```toml
+name = "calculator"
+description = "KCalc computes 2 + 3 = 5 through real EIS mouse clicks"
+
+[vars]
+expected = "5"
+
+[session]
+width = 1280
+height = 800
+app = "kcalc"
+env = { LC_ALL = "C", LANG = "C" }
+
+[[steps]]
+name = "wait_for_window"
+action = "wait_for_window"
+app = "kcalc"
+title = "KCalc"
+timeout = 15000
+save_as = "window"
+
+[[steps]]
+name = "click_two"
+action = "click"
+element = { app = "kcalc", role = "^button$", name = "^Two$" }
+timeout = 15000
+
+[[steps]]
+name = "click_add"
+action = "click"
+element = { app = "kcalc", role = "^button$", name = "^Add$" }
+
+[[steps]]
+name = "click_three"
+action = "click"
+element = { app = "kcalc", role = "^button$", name = "^Three$" }
+
+[[steps]]
+name = "click_equals"
+action = "click"
+element = { app = "kcalc", role = "^button$", name = "^Equals$" }
+
+[[steps]]
+name = "expect_display"
+action = "expect_element"
+app = "kcalc"
+role = "^text$"
+text = "^${expected}$"
+timeout = 10000
+
+[[steps]]
+name = "expect_window"
+action = "expect_window"
+app = "kcalc"
+title = "^KCalc$"
+
+[[steps]]
+name = "display"
+action = "screenshot"
+window = "kcalc"
+include_cursor = false
+```
+
+A second example, `examples/scenarios/focus-typing.toml`, launches KWrite with `isolate_home = true` and `layout = "us"`, presses `ctrl+n` with an auto-waited focus target, types with a per-key delay, and asserts the editor's accessibility text. Run examples with:
+
+```bash
+# Installed script (or `kwin-mcp-cli scenario ...`)
+kwin-mcp scenario validate examples/scenarios/calculator.toml
+kwin-mcp scenario run examples/scenarios/calculator.toml \
+  --artifacts ./.kwin-scenario/calculator --report text
+kwin-mcp scenario run examples/scenarios/focus-typing.toml --var message="hello" --report json
+kwin-mcp scenario actions
+```
+
+> `kwin-mcp` runs the MCP stdio server when invoked with no subcommand, and the scenario CLI when invoked as `kwin-mcp scenario ...`. `kwin-mcp-cli scenario ...` works too. Without `--artifacts`, runs go to `./.kwin-scenario/<run-id>/`.
+
+### CLI, MCP and Python API
+
+- **CLI:** `kwin-mcp scenario run <file> [--artifacts DIR] [--var KEY=VALUE ...] [--report text|json] [--continue-on-failure]`, `kwin-mcp scenario validate <file>`, `kwin-mcp scenario actions`. Exit codes: `0` pass, `1` scenario failure, `2` validation/usage error, `130` interrupted.
+- **MCP tools:** `scenario_run { path | scenario, artifacts_dir?, vars?, fail_fast? }` returns the summary (and raises a tool error on failure after writing artifacts); `scenario_validate { path | scenario }` validates only.
+- **Python / pytest:**
+
+```python
+from kwin_mcp.scenario import run_scenario, validate_scenario
+
+scenario = validate_scenario("examples/scenarios/calculator.toml")
+report = run_scenario(
+    "examples/scenarios/calculator.toml",
+    overrides={"expected": "5"},
+    artifacts_dir="artifacts/scenario",
+    fail_fast=True,
+)
+assert report.ok, report.summary_text()
+assert report.saved["window"] == "KCalc"
+```
+
+`run_scenario` accepts a file path or inline dict, runs on an idle `AutomationEngine` (or a fresh one when `engine` is omitted), always stops the session it started, and returns a `ScenarioReport` (`.status`, `.ok`, `.exit_code`, `.steps`, `.saved`, `.to_dict()`). It works with fake engines in unit tests because actions are duck-typed around the engine methods.
+
 ## How It Works
 
 ```
@@ -284,7 +436,7 @@ Claude Code / AI Agent
   |
   |  MCP (stdio)
   v
-kwin-mcp server  (39 tools)       kwin-mcp-cli (interactive REPL)
+kwin-mcp server  (41 tools)       kwin-mcp-cli (interactive REPL, scenario CLI)
   |                                  |
   +--- both delegate to AutomationEngine (core.py) ---+
   |
@@ -318,6 +470,7 @@ kwin-mcp server  (39 tools)       kwin-mcp-cli (interactive REPL)
   |  wait_for_window --------------> KWin scripting polling
   |
   |-- session_env / session_exec --> session-scoped child process env
+  |-- scenario_run / scenario_validate -> scenario.py (TOML steps -> AutomationEngine)
   |-- dbus_call -----------------> dbus-send (generic D-Bus)
   |-- read_app_log --------------> log file read
   +-- wayland_info --------------> wayland-info
@@ -501,7 +654,7 @@ uv run kwin-mcp
 
 ## End-to-End Testing
 
-The Docker suite currently collects 108 tests against the packaged application, not an editable source checkout. `docker/e2e.Dockerfile` builds a wheel and installs it into `/opt/kwin-mcp-venv` with standard `Requires-Dist` resolution: PyGObject, pycairo, and dbus-python compile from source in a builder-only stage, while `mcp`, Pillow, and the remaining dependencies resolve fresh from PyPI within the declared ranges. The suite runs both `AutomationEngine` tests and the installed `kwin-mcp` console entry point. The MCP tests initialize a real client/server session over stdio JSON-RPC.
+The Docker suite currently collects 114 tests against the packaged application, not an editable source checkout. `docker/e2e.Dockerfile` builds a wheel and installs it into `/opt/kwin-mcp-venv` with standard `Requires-Dist` resolution: PyGObject, pycairo, and dbus-python compile from source in a builder-only stage, while `mcp`, Pillow, and the remaining dependencies resolve fresh from PyPI within the declared ranges. The suite runs both `AutomationEngine` tests and the installed `kwin-mcp` console entry point. The MCP tests initialize a real client/server session over stdio JSON-RPC.
 
 Run the complete suite from the repository root:
 
@@ -519,7 +672,8 @@ scripts/run-e2e-docker.sh -- -k "visual or screenshot" -v
 Coverage includes:
 
 - virtual KWin engine tests for session lifecycle, AT-SPI2 observation, window geometry and control, EIS pointer/keyboard/touch input, clipboard, cleanup, and error handling;
-- exact input-schema checks for all 39 registered tools, plus installed-server stdio calls through every MCP wrapper;
+- exact input-schema checks for all 41 registered tools, plus installed-server stdio calls through every MCP wrapper;
+- declarative scripted scenarios (`scenario_run` / `scenario_validate`, CLI, and Python API) driving real KCalc and KWrite flows, failure diagnostics, teardown, and report artifacts;
 - nested visual tests that start Xvfb and a test-owned KWin compositor inside the container, connect the installed MCP server to it, and verify pixels as well as accessibility state;
 - KCalc before/after pixel transitions and a deterministic GUI probe for mouse hover, cursor inclusion, animation frame bursts, and CJK text (`GUI 검증 42`) rendered differently from a tofu control (`□□`);
 - screenshot retention and failure behavior, environment provenance, installed distribution metadata, console entry points, and process/socket cleanup.

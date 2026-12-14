@@ -128,11 +128,11 @@ dev dependency group is installed separately from `pyproject.toml`; `uv.lock` is
 the image. The image pins both its Debian base-image digest and its dated Debian package
 snapshot.
 
-The suite currently collects 108 tests. Together they prove:
+The suite currently collects 114 tests. Together they prove:
 
 - engine-level behavior in isolated virtual KWin sessions;
 - the installed `kwin-mcp` entry point over real MCP stdio JSON-RPC, including the exact schemas
-  and wrappers for all 39 tools;
+  and wrappers for all 41 tools;
 - AT-SPI2 observation and KWin EIS keyboard, pointer, touch, clipboard, window, and D-Bus paths;
 - GUI pixels, cursor capture, repaint changes, and frame bursts in test-owned nested Xvfb/KWin
   sessions using the explicitly selected X11 `scrot` capture mode;
@@ -178,8 +178,10 @@ See `docker/README.md` for backend details and test-by-test coverage.
 ```
 src/kwin_mcp/
 ├── core.py            # AutomationEngine — MCP-independent automation logic
-├── server.py          # MCP server (thin wrappers around AutomationEngine)
-├── cli.py             # Interactive REPL + pipe mode
+├── server.py          # MCP server (thin wrappers around AutomationEngine + scenario CLI dispatch)
+├── cli.py             # Interactive REPL + pipe mode + scenario CLI dispatch
+├── scenario.py        # Playwright-style TOML/JSON scenario parser, validator, runner, report
+├── scenario_cli.py    # `kwin-mcp scenario run|validate|actions` CLI
 ├── session.py         # KWin session management (isolated virtual + live desktop)
 ├── screenshot.py      # Screenshot capture via KWin ScreenShot2 D-Bus
 ├── accessibility.py   # AT-SPI2 accessibility tree inspection
@@ -206,7 +208,7 @@ tests/e2e/
 ├── interaction_probe.py                # Input and screenshot probe application
 ├── test_installed_package.py           # Wheel, dependencies, and entry points
 ├── test_environment_evidence.py        # Safe environment.json provenance
-├── test_mcp_protocol.py                # All 39 tool schemas and protocol errors
+├── test_mcp_protocol.py                # All 41 tool schemas and protocol errors
 ├── test_mcp_session_observation.py     # Installed stdio session and observation flow
 ├── test_mcp_pointer_keyboard.py        # Installed stdio pointer and keyboard flow
 ├── test_mcp_touch_clipboard.py         # Installed stdio touch and clipboard flow
@@ -220,8 +222,20 @@ tests/e2e/
 ├── test_window_geometry.py             # Client/frame coordinate conversion
 ├── test_window_control.py              # Focus, scroll, drag, and touch behavior
 ├── test_harness_capabilities.py        # Windows, session exec/env, regions, holds, relative motion
+├── test_scenario_suite.py              # Scripted scenario e2e: examples, CLI, MCP tools, teardown
 ├── test_vulkan_gpu.py                  # Hardware GL + linux-dmabuf + vkcube Wayland WSI regression
 └── test_input_injection.py             # Engine-level EIS input behavior
+
+tests/unit/
+├── test_scenario_validation.py         # Scenario parsing, placeholder and step validation errors
+├── test_scenario_runner.py             # Runner, auto-wait, assertions, reports with a fake engine
+├── test_session_compositor.py          # Compositor candidate selection
+├── test_session_layout.py              # Keyboard layout seeding and refusal rules
+└── test_session_teardown.py            # Straggler-safe session teardown
+
+examples/scenarios/
+├── calculator.toml                     # KCalc 2 + 3 = 5 flow with screenshot
+└── focus-typing.toml                   # KWrite focus, key combo, typing and text assertion
 
 integrations/
 ├── claude-code/
@@ -249,6 +263,7 @@ integrations/
 6. Update `README.md` if you add new tools or change existing tool behavior
 7. **If you bumped `pyproject.toml [project].version` or modified the MCP tool list (`src/kwin_mcp/server.py`)**: run `python3 scripts/sync_plugin_version.py` to keep `.claude-plugin/marketplace.json`, `integrations/claude-code/.claude-plugin/plugin.json`, `integrations/opencode/plugin/package.json`, and the OpenCode plugin's bundled SKILL.md in sync with the source. Verify with `python3 scripts/sync_plugin_version.py --check` (CI runs the same check).
 8. **If you added/renamed/removed an MCP tool**: also update `integrations/claude-code/skills/kwin-desktop-automation/SKILL.md` (the source of truth — the OpenCode plugin auto-syncs from it during `npm run build`).
+   For scenario actions also keep `examples/scenarios/` and the README scenario reference in sync.
 9. **If you bumped any plugin keyword set or `pyproject.toml [project].keywords`**: ensure the plugin manifests' keyword arrays still satisfy the subset rule defined in `.claude/positioning.yml § drift_detection.plugin_keywords_min_overlap` (the `check_docs_seo.py` plugin keyword check enforces this).
 10. Open a pull request with a clear description of the changes
 

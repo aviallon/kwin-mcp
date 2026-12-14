@@ -7,7 +7,7 @@ called: the user's live desktop is out of bounds for this test.
 
 What is asserted (and why each can fail):
 
-* the server really speaks MCP over stdio and exposes the full 39-tool surface;
+* the server really speaks MCP over stdio and exposes the full 41-tool surface;
 * a virtual session starts and ``kwin_wayland --virtual`` is running for it;
 * a GUI app (kcalc) renders and is observable through AT-SPI2 — the tree must
   contain the calculator's buttons, not merely "the call returned";
@@ -41,7 +41,7 @@ from pathlib import Path
 
 SCREEN_WIDTH = 1280
 SCREEN_HEIGHT = 800
-EXPECTED_TOOLS = 39
+EXPECTED_TOOLS = 41
 MIN_SCREENSHOT_BYTES = 10_000
 TIMEOUT_S = 30.0
 
@@ -295,6 +295,8 @@ def run(binary: str) -> int:
             "mouse_click",
             "screenshot",
             "session_stop",
+            "scenario_run",
+            "scenario_validate",
         ):
             if required not in tools:
                 raise Failure(f"tool {required!r} missing from tools/list")

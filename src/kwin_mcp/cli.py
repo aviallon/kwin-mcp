@@ -245,6 +245,11 @@ def main() -> None:
     """
     import argparse
 
+    if len(sys.argv) > 1 and sys.argv[1] == "scenario":
+        from kwin_mcp.scenario_cli import main as scenario_main
+
+        raise SystemExit(scenario_main(sys.argv[1:]))
+
     parser = argparse.ArgumentParser(description="kwin-mcp interactive CLI")
     parser.add_argument(
         "--default-live-session",

@@ -48,7 +48,7 @@ It uses **virtual sessions only** and never calls `session_connect`.
 
 What it asserts:
 
-1. `initialize` + `tools/list` == 39 tools, with the required tool names.
+1. `initialize` + `tools/list` == 41 tools, with the required tool names.
 2. `session_start` starts a virtual session, reports `Input backend: KWin EIS`,
    and a `kwin_wayland ... --socket <ours>` process exists (matched by cmdline,
    because on NixOS the process is `kwin_wayland_wrapper`, comm
@@ -65,7 +65,7 @@ What it asserts:
 ### Observed values (one run)
 
 ```
-tools/list: 39 tools
+tools/list: 41 tools
 session_start: Session started. Wayland socket: wayland-mcp-544637-1790276957
                Input backend: KWin EIS
 kwin_wayland PID for that socket: 544652
@@ -120,7 +120,7 @@ missing piece is a pi extension that:
 3. calls `tools/list` and, for each MCP tool, calls `pi.registerTool({ name,
    description, parameters, execute })`, where `execute` forwards to
    `tools/call` and returns the `content[].text`; or registers a single
-   multiplexer tool if 39 tools is too many;
+   multiplexer tool if 41 tools is too many;
 4. keeps the child alive across calls and kills it on `session_shutdown`;
 5. **must not expose `session_connect`** (or must refuse it), so the harness can
    never attach to the user's live desktop.

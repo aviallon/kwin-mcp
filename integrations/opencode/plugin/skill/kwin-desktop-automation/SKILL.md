@@ -5,7 +5,7 @@ description: Use when the user asks to launch, click, type, screenshot, or other
 
 # kwin-desktop-automation
 
-Drive Linux KDE Plasma 6 Wayland desktops through the `kwin-mcp` MCP server. The MCP server provides 39 capabilities; this skill provides the operational discipline to use them efficiently, in the right order, and without falling into platform-specific traps.
+Drive Linux KDE Plasma 6 Wayland desktops through the `kwin-mcp` MCP server. The MCP server provides 41 capabilities; this skill provides the operational discipline to use them efficiently, in the right order, and without falling into platform-specific traps.
 
 ## When to apply
 
@@ -92,6 +92,18 @@ These are properties of the Wayland / AT-SPI2 / EIS stack, not bugs. Know them o
 - Always call `session_stop` once the task is complete, even if a step errored.
 - If `keep_screenshots=true` was used, `/tmp/kwin-mcp-screenshots-*` survives `session_stop`. Delete it explicitly when no longer needed.
 - If `isolate_home=true` + `keep_home=true` were both used, the temp HOME under `/tmp/` also survives — delete it manually.
+
+## 5. Scripted scenarios (Playwright-style)
+
+For repeatable GUI tests, prefer a declarative scenario over a long sequence of individual tool calls.
+
+- `scenario_validate {path | scenario}` checks a TOML/JSON scenario without starting a session.
+- `scenario_run {path | scenario, artifacts_dir?, vars?, fail_fast?}` starts an isolated virtual session, runs the actions and auto-waiting assertions, always stops the session, writes `report.json`/`report.txt` plus screenshots, and returns the summary (a failed run is a tool error carrying the summary and artifact paths).
+- CLI equivalents: `kwin-mcp scenario run file.toml --artifacts DIR [--var k=v] [--report json] [--continue-on-failure]`, `kwin-mcp scenario validate file.toml`, `kwin-mcp scenario actions`.
+- Scenario TOML has `[session]` (width, height, app, env, isolate_home, layout), `[[steps]]` (action, optional name/description, timeout in ms, save_as, always) and always-run `[[teardown]]`. Element selectors use `app` (substring) and `role`/`name`/`description`/`text` regexes; nested `element = { ... }` targeting clicks resolves the AT-SPI2 centre plus the KWin client origin and retries until timeout.
+- Assertions auto-wait with the step timeout: `expect_element` (present/visible/enabled/text), `expect_text`, `expect_window`, `expect_value`, `expect_exit_code`, `expect_screenshot_changed`, `expect_pixel`. Failures report step/action/target/elapsed/last observation and save `failure_<NN>_<name>.png`.
+- For deterministic text input set `isolate_home = true` and `layout = "us"` (keyboard injection uses US keycodes); set `env = { LC_ALL = "C", LANG = "C" }` for stable accessible names when asserting on app labels.
+- Examples shipped in the repo: `examples/scenarios/calculator.toml` and `examples/scenarios/focus-typing.toml`.
 
 ## Quick recipes
 
