@@ -297,6 +297,7 @@ class EISClient:
         self._ei: int = 0  # ctypes void pointer (int representation)
         self._cookie: int = 0
         self._pointer: int = 0  # absolute pointer device
+        self._relative_pointer: int = 0  # relative pointer device (pointer lock / FPS)
         self._keyboard: int = 0  # keyboard device
         self._touch_device: int = 0  # touch-capable device
         self._eis_iface: dbus.Interface | None = None
@@ -389,7 +390,10 @@ class EISClient:
 
                 _libei.ei_event_unref(event)
 
-            if self._pointer in resumed and self._keyboard in resumed:
+            required = {self._pointer, self._keyboard}
+            if self._relative_pointer:
+                required.add(self._relative_pointer)
+            if required <= resumed:
                 break
 
         if not self._pointer:
@@ -403,7 +407,12 @@ class EISClient:
         # paused device is no worse than the unconditional start this wait
         # replaced, and losing a slow-to-resume device would drop input that
         # used to work.
-        for device in {self._pointer, self._keyboard, self._touch_device}:
+        for device in {
+            self._pointer,
+            self._relative_pointer,
+            self._keyboard,
+            self._touch_device,
+        }:
             if device:
                 _libei.ei_device_start_emulating(device, 0)
 
@@ -435,15 +444,23 @@ class EISClient:
         device = _libei.ei_event_get_device(event)
 
         has_abs = _libei.ei_device_has_capability(device, _EI_CAP_POINTER_ABSOLUTE)
+        has_rel = _libei.ei_device_has_capability(device, _EI_CAP_POINTER)
         has_kbd = _libei.ei_device_has_capability(device, _EI_CAP_KEYBOARD)
         has_touch = _libei.ei_device_has_capability(device, _EI_CAP_TOUCH)
 
-        # Prefer absolute pointer device
+        # Prefer absolute pointer device for absolute moves, buttons and scroll.
         if has_abs and not self._pointer:
             self._pointer = _libei.ei_device_ref(device)
+        # KWin exposes relative motion on a separate "eis pointer" device; keep
+        # it for pointer-relative moves (FPS camera / locked pointer). A device
+        # carrying both capabilities reuses the existing reference.
+        if has_rel and not self._relative_pointer:
+            self._relative_pointer = (
+                self._pointer if self._pointer == device else _libei.ei_device_ref(device)
+            )
         if has_kbd and not self._keyboard:
             self._keyboard = _libei.ei_device_ref(device)
-        if has_touch and not self._touch_device:
+        if has_touch and not self._touch_device and self._pointer != device:
             self._touch_device = _libei.ei_device_ref(device)
 
     def _now_us(self) -> int:
@@ -458,6 +475,15 @@ class EISClient:
         """Move pointer to absolute coordinates."""
         _libei.ei_device_pointer_motion_absolute(self._pointer, x, y)
         _libei.ei_device_frame(self._pointer, self._now_us())
+        self._flush()
+
+    def pointer_move_relative(self, dx: float, dy: float) -> None:
+        """Move pointer by a relative delta (logical pixels)."""
+        if not self._relative_pointer:
+            msg = "No relative pointer device available from EIS"
+            raise RuntimeError(msg)
+        _libei.ei_device_pointer_motion(self._relative_pointer, dx, dy)
+        _libei.ei_device_frame(self._relative_pointer, self._now_us())
         self._flush()
 
     def pointer_button(self, button: int, state: int) -> None:
@@ -537,18 +563,23 @@ class EISClient:
             _libei.ei_touch_unref(touch)
         self._active_touches.clear()
 
-        if self._touch_device and self._touch_device not in (self._pointer, self._keyboard):
-            _libei.ei_device_stop_emulating(self._touch_device)
-            _libei.ei_device_unref(self._touch_device)
-            self._touch_device = 0
-        if self._pointer:
-            _libei.ei_device_stop_emulating(self._pointer)
-            _libei.ei_device_unref(self._pointer)
-            self._pointer = 0
-        if self._keyboard and self._keyboard != self._pointer:
-            _libei.ei_device_stop_emulating(self._keyboard)
-            _libei.ei_device_unref(self._keyboard)
-            self._keyboard = 0
+        devices = {
+            device
+            for device in (
+                self._touch_device,
+                self._pointer,
+                self._relative_pointer,
+                self._keyboard,
+            )
+            if device
+        }
+        for device in devices:
+            _libei.ei_device_stop_emulating(device)
+            _libei.ei_device_unref(device)
+        self._touch_device = 0
+        self._pointer = 0
+        self._relative_pointer = 0
+        self._keyboard = 0
 
         if self._eis_iface and self._cookie:
             with contextlib.suppress(dbus.DBusException):
@@ -573,6 +604,16 @@ class InputBackend:
         """Move mouse to absolute coordinates (hover)."""
         self._client.pointer_move_absolute(float(x), float(y))
         _mirror_x11_pointer(x, y)
+
+    def mouse_move_relative(self, dx: int, dy: int, *, steps: int = 1) -> None:
+        """Move the pointer by a relative delta (for camera look / pointer lock)."""
+        increments = max(steps, 1)
+        step_dx = float(dx) / increments
+        step_dy = float(dy) / increments
+        for index in range(increments):
+            self._client.pointer_move_relative(step_dx, step_dy)
+            if increments > 1 and index < increments - 1:
+                time.sleep(0.01)
 
     def mouse_click(
         self,
@@ -798,10 +839,11 @@ class InputBackend:
 
             time.sleep(0.02)
 
-    def keyboard_key(self, key: str) -> None:
+    def keyboard_key(self, key: str, hold_ms: int = 0) -> None:
         """Press a key combination (e.g., 'ctrl+c', 'Return', 'alt+F4').
 
-        Supports modifier combinations with '+' separator.
+        Supports modifier combinations with '+' separator. hold_ms holds the
+        key down before releasing it (for games needing a held key press).
         """
         modifiers, keycode = _parse_key_combo(key)
         if keycode is None:
@@ -815,7 +857,7 @@ class InputBackend:
 
         # Press and release main key
         self._client.keyboard_key(keycode, _PRESSED)
-        time.sleep(0.01)
+        time.sleep(max(0.01, hold_ms / 1000.0))
         self._client.keyboard_key(keycode, _RELEASED)
 
         # Release modifiers in reverse order
@@ -823,13 +865,15 @@ class InputBackend:
             time.sleep(0.01)
             self._client.keyboard_key(mod, _RELEASED)
 
-    def keyboard_key_down(self, key: str) -> None:
-        """Press (and hold) a key combination without releasing.
+    def keyboard_key_down(self, key: str, hold_ms: int = 0) -> None:
+        """Press a key combination; with hold_ms, hold for that duration and release.
 
-        Useful for holding modifier keys across multiple actions.
+        Without hold_ms the key stays pressed across calls (multiple calls hold
+        multiple keys simultaneously).
 
         Args:
             key: Key to press (e.g., "ctrl", "shift+a", "alt").
+            hold_ms: If positive, hold for this many milliseconds then release.
         """
         modifiers, keycode = _parse_key_combo(key)
         if keycode is None:
@@ -842,6 +886,14 @@ class InputBackend:
 
         self._client.keyboard_key(keycode, _PRESSED)
         time.sleep(0.01)
+
+        if hold_ms > 0:
+            time.sleep(max(0.0, hold_ms / 1000.0 - 0.01))
+            self._client.keyboard_key(keycode, _RELEASED)
+            time.sleep(0.01)
+            for mod in reversed(modifiers):
+                self._client.keyboard_key(mod, _RELEASED)
+                time.sleep(0.01)
 
     def keyboard_key_up(self, key: str) -> None:
         """Release a previously pressed key combination.

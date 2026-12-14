@@ -128,11 +128,11 @@ dev dependency group is installed separately from `pyproject.toml`; `uv.lock` is
 the image. The image pins both its Debian base-image digest and its dated Debian package
 snapshot.
 
-The suite currently collects 99 tests. Together they prove:
+The suite currently collects 108 tests. Together they prove:
 
 - engine-level behavior in isolated virtual KWin sessions;
 - the installed `kwin-mcp` entry point over real MCP stdio JSON-RPC, including the exact schemas
-  and wrappers for all 31 tools;
+  and wrappers for all 39 tools;
 - AT-SPI2 observation and KWin EIS keyboard, pointer, touch, clipboard, window, and D-Bus paths;
 - GUI pixels, cursor capture, repaint changes, and frame bursts in test-owned nested Xvfb/KWin
   sessions using the explicitly selected X11 `scrot` capture mode;
@@ -206,7 +206,7 @@ tests/e2e/
 ├── interaction_probe.py                # Input and screenshot probe application
 ├── test_installed_package.py           # Wheel, dependencies, and entry points
 ├── test_environment_evidence.py        # Safe environment.json provenance
-├── test_mcp_protocol.py                # All 31 tool schemas and protocol errors
+├── test_mcp_protocol.py                # All 39 tool schemas and protocol errors
 ├── test_mcp_session_observation.py     # Installed stdio session and observation flow
 ├── test_mcp_pointer_keyboard.py        # Installed stdio pointer and keyboard flow
 ├── test_mcp_touch_clipboard.py         # Installed stdio touch and clipboard flow
@@ -219,6 +219,8 @@ tests/e2e/
 ├── test_observation_tools.py           # Accessibility, window, log, and Wayland tools
 ├── test_window_geometry.py             # Client/frame coordinate conversion
 ├── test_window_control.py              # Focus, scroll, drag, and touch behavior
+├── test_harness_capabilities.py        # Windows, session exec/env, regions, holds, relative motion
+├── test_vulkan_gpu.py                  # Hardware GL + linux-dmabuf + vkcube Wayland WSI regression
 └── test_input_injection.py             # Engine-level EIS input behavior
 
 integrations/

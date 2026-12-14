@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -25,6 +26,16 @@ _AT_SPI_LAUNCHER_CANDIDATES = (
     "/usr/lib/at-spi-bus-launcher",
     "/usr/lib/at-spi2-core/at-spi-bus-launcher",
 )
+
+# Directories searched for a host-provided kwin_wayland when the one chosen from
+# PATH cannot render with the host GPU stack. On NixOS, /run/current-system/sw/bin
+# is the system profile whose KWin is built against the same glibc and graphics
+# drivers exposed through /run/opengl-driver.
+_SYSTEM_KWIN_DIRS = ("/run/current-system/sw/bin", "/usr/local/bin", "/usr/bin", "/bin")
+
+# Compositing types KWin reports on its org.kde.kwin.Compositing D-Bus property.
+# "qpainter" and "none" are software; "gl2" and "gles" are hardware OpenGL.
+_SOFTWARE_COMPOSITING_TYPES = frozenset({"qpainter", "none"})
 
 
 def _at_spi_bus_launcher() -> str:
@@ -54,6 +65,7 @@ class SessionConfig:
     isolate_home: bool = False
     keep_home: bool = False
     layout: str | None = None
+    kwin_binary: str | None = None
     extra_env: dict[str, str] = field(default_factory=dict)
 
 
@@ -80,6 +92,91 @@ class SessionInfo:
     wrapper_pid: int | None = None
     apps: dict[int, AppInfo] = field(default_factory=dict)
     session_type: SessionType = SessionType.VIRTUAL
+    kwin_binary: str = ""
+    compositing_type: str = ""
+    gpu_render_node: str | None = None
+    screen_width: int = 0
+    screen_height: int = 0
+    extra_env: dict[str, str] = field(default_factory=dict)
+
+
+def gpu_render_nodes() -> list[str]:
+    """List accessible DRM render nodes without opening any DRM device.
+
+    Opening a render node can block or require permissions, so existence and
+    mode bits via ``os.access`` are all this check uses. An empty list means the
+    host has no usable GPU render node (CI containers, software-only machines),
+    where QPainter compositing is the expected fallback rather than a failure.
+    """
+    dri = Path("/dev/dri")
+    if not dri.is_dir():
+        return []
+    nodes: list[str] = []
+    for path in sorted(dri.glob("renderD*")):
+        if os.access(path, os.R_OK | os.W_OK):
+            nodes.append(str(path))
+    return nodes
+
+
+def resolve_kwin_candidates(explicit: str | None = None) -> list[str]:
+    """Return the kwin_wayland binaries to try, in preference order.
+
+    An explicit path (or ``KWIN_MCP_KWIN_WAYLAND``) is used alone. Otherwise the
+    PATH binary comes first, followed by host system directories, deduplicated by
+    realpath. Session startup probes each candidate and only falls back to the
+    next one when a GPU render node exists but KWin came up in software mode.
+    """
+    if explicit:
+        resolved = explicit if os.sep in explicit else shutil.which(explicit)
+        if not resolved or not Path(resolved).is_file():
+            msg = f"kwin_wayland binary not found or not executable: {explicit}"
+            raise RuntimeError(msg)
+        return [resolved]
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+    search_paths = ":".join(_SYSTEM_KWIN_DIRS)
+    for found in (shutil.which("kwin_wayland"), shutil.which("kwin_wayland", path=search_paths)):
+        if not found:
+            continue
+        key = os.path.realpath(found)
+        if key in seen:
+            continue
+        seen.add(key)
+        candidates.append(found)
+    if not candidates:
+        msg = (
+            "kwin_wayland not found on PATH or in system paths "
+            f"({', '.join(_SYSTEM_KWIN_DIRS)}). Install KDE Plasma 6 KWin."
+        )
+        raise RuntimeError(msg)
+    return candidates
+
+
+def query_compositing_type(dbus_address: str, timeout: float = 2.0) -> str:
+    """Ask KWin which compositing backend it actually initialized.
+
+    Returns ``gl2``/``gles`` for hardware OpenGL, ``qpainter``/``none`` for
+    software, or an empty string when the property cannot be read (bus not up
+    yet, KWin not reachable). Never blocks past ``timeout``.
+    """
+    if not dbus_address:
+        return ""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            import dbus
+            import dbus.bus
+
+            bus = dbus.bus.BusConnection(dbus_address)
+            obj = bus.get_object("org.kde.KWin", "/Compositor")
+            props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
+            value = props.Get("org.kde.kwin.Compositing", "compositingType", timeout=1.5)
+            return str(value)
+        except Exception:
+            if time.monotonic() >= deadline:
+                return ""
+            time.sleep(0.1)
 
 
 class LayoutRefusedError(ValueError):
@@ -94,7 +191,7 @@ def normalize_layout(value: str | None) -> str | None:
     if not trimmed:
         msg = (
             "session_start layout must not be blank. Omit it to keep the system layout, "
-            "or pass a KDE LayoutList value such as \"us\" or \"fr,us\"."
+            'or pass a KDE LayoutList value such as "us" or "fr,us".'
         )
         raise LayoutRefusedError(msg)
     return trimmed
@@ -220,6 +317,8 @@ class Session:
         # Refuse an unsafe layout BEFORE any side effect: no temp home, no
         # spawn, and never a write to the real ~/.config/kxkbrc.
         layout = assert_layout_allowed(config.layout, config.isolate_home)
+        candidates = resolve_kwin_candidates(config.kwin_binary)
+        gpu_nodes = gpu_render_nodes()
 
         # Create isolated home directory if requested
         if config.isolate_home:
@@ -246,10 +345,68 @@ class Session:
             path = Path(runtime_dir) / f"{self._socket_name}{suffix}"
             path.unlink(missing_ok=True)
 
-        # Build the wrapper script that runs inside dbus-run-session
-        wrapper_script = self._build_wrapper_script(config)
+        chosen_binary = ""
+        chosen_type = ""
+        dbus_address = ""
+        last_start_error: RuntimeError | None = None
+        for index, binary in enumerate(candidates):
+            last_candidate = index == len(candidates) - 1
+            try:
+                dbus_address = self._spawn_candidate(config, binary, runtime_dir)
+            except RuntimeError as exc:
+                last_start_error = exc
+                if last_candidate:
+                    self.stop()
+                    raise
+                self._abandon_candidate(runtime_dir)
+                continue
 
-        # Start the isolated session in its own process group
+            compositing_type = query_compositing_type(dbus_address)
+            # A GPU render node exists, yet KWin came up in software QPainter
+            # mode: the compositor cannot expose linux-dmabuf, so Vulkan/OpenGL
+            # clients crash. Try the next candidate (on NixOS, the host system
+            # KWin is built against the same glibc/graphics stack as Mesa).
+            software_with_gpu = bool(gpu_nodes) and (
+                compositing_type in _SOFTWARE_COMPOSITING_TYPES
+            )
+            if software_with_gpu and not last_candidate:
+                self._abandon_candidate(runtime_dir)
+                continue
+
+            chosen_binary = binary
+            chosen_type = compositing_type
+            break
+
+        if not chosen_binary:
+            # Defensive: the loop above always either raises or selects one.
+            msg = str(last_start_error) if last_start_error else "KWin failed to start"
+            self.stop()
+            raise RuntimeError(msg)
+
+        if self._home_dir is not None:
+            screenshot_dir = self._home_dir / ".screenshots"
+        else:
+            screenshot_dir = Path(tempfile.mkdtemp(prefix="kwin-mcp-screenshots-"))
+
+        assert self._process is not None
+        self._info = SessionInfo(
+            dbus_address=dbus_address,
+            wayland_socket=self._socket_name,
+            kwin_pid=self._process.pid,
+            screenshot_dir=screenshot_dir,
+            home_dir=self._home_dir,
+            kwin_binary=chosen_binary,
+            compositing_type=chosen_type,
+            gpu_render_node=gpu_nodes[0] if gpu_nodes else None,
+            screen_width=config.screen_width,
+            screen_height=config.screen_height,
+            extra_env=dict(config.extra_env),
+        )
+        return self._info
+
+    def _spawn_candidate(self, config: SessionConfig, kwin_binary: str, runtime_dir: str) -> str:
+        """Spawn one dbus-run-session/kwin_wayland attempt and return its bus address."""
+        wrapper_script = self._build_wrapper_script(config, kwin_binary)
         self._process = subprocess.Popen(
             ["dbus-run-session", "bash", "-c", wrapper_script],
             stdout=subprocess.PIPE,
@@ -284,8 +441,7 @@ class Session:
         socket_path = Path(runtime_dir) / self._socket_name
         socket_ready = self._wait_for_socket(socket_path, timeout=10.0)
         if not socket_ready or not got_ready:
-            # stderr.read() blocks until EOF, so terminate the session first;
-            # stop() must come after, since it clears self._process.
+            # stderr.read() blocks until EOF, so terminate the session first.
             self._signal_process_group(signal.SIGTERM)
             try:
                 _, stderr_bytes = self._process.communicate(timeout=5)
@@ -293,7 +449,6 @@ class Session:
                 self._signal_process_group(signal.SIGKILL)
                 _, stderr_bytes = self._process.communicate(timeout=5)
             stderr = stderr_bytes.decode(errors="replace")
-            self.stop()
             reason = (
                 "KWin failed to start"
                 if not socket_ready
@@ -301,20 +456,47 @@ class Session:
             )
             msg = f"{reason}. stderr: {stderr}"
             raise RuntimeError(msg)
+        return dbus_address
 
-        if self._home_dir is not None:
-            screenshot_dir = self._home_dir / ".screenshots"
-        else:
-            screenshot_dir = Path(tempfile.mkdtemp(prefix="kwin-mcp-screenshots-"))
+    def _abandon_candidate(self, runtime_dir: str) -> None:
+        """Tear down a rejected startup attempt but keep the isolated home."""
+        self._stop_process_group()
+        if self._process is not None:
+            for stream in (self._process.stdout, self._process.stderr):
+                if stream is not None:
+                    with contextlib.suppress(Exception):
+                        stream.close()
+        self._process = None
+        self._pgid = None
+        self._info = None
+        for suffix in ("", ".lock"):
+            path = Path(runtime_dir) / f"{self._socket_name}{suffix}"
+            path.unlink(missing_ok=True)
 
-        self._info = SessionInfo(
-            dbus_address=dbus_address,
-            wayland_socket=self._socket_name,
-            kwin_pid=self._process.pid,
-            screenshot_dir=screenshot_dir,
-            home_dir=self._home_dir,
-        )
-        return self._info
+    def client_env(self, extra_env: dict[str, str] | None = None) -> dict[str, str]:
+        """Environment for clients launched into this session.
+
+        Inherits the caller's environment (including graphics variables such as
+        VK_ICD_FILENAMES, LIBGL_DRIVERS_PATH and LD_LIBRARY_PATH), points Wayland
+        and D-Bus at this session, applies XDG home isolation, and overrides with
+        session-level then call-level extra_env. The host DISPLAY is removed: a
+        virtual session has no XWayland, so leaking it would let apps escape to
+        the host X server.
+        """
+        env = {**os.environ}
+        env.update(self._xdg_isolation_env())
+        env["WAYLAND_DISPLAY"] = self._socket_name
+        env["QT_QPA_PLATFORM"] = "wayland"
+        env["QT_LINUX_ACCESSIBILITY_ALWAYS_ON"] = "1"
+        env["QT_ACCESSIBILITY"] = "1"
+        if self._info is not None and self._info.dbus_address:
+            env["DBUS_SESSION_BUS_ADDRESS"] = self._info.dbus_address
+        env.pop("DISPLAY", None)
+        if self._config is not None:
+            env.update(self._config.extra_env)
+        if extra_env:
+            env.update(extra_env)
+        return env
 
     def launch_app(self, command: list[str], extra_env: dict[str, str] | None = None) -> AppInfo:
         """Launch an application inside the isolated session.
@@ -325,18 +507,7 @@ class Session:
             msg = "Session is not running"
             raise RuntimeError(msg)
 
-        env = {
-            **os.environ,
-            "WAYLAND_DISPLAY": self._socket_name,
-            "QT_QPA_PLATFORM": "wayland",
-            "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1",
-            "QT_ACCESSIBILITY": "1",
-        }
-        env.update(self._xdg_isolation_env())
-        if extra_env:
-            env.update(extra_env)
-        if self._info.dbus_address:
-            env["DBUS_SESSION_BUS_ADDRESS"] = self._info.dbus_address
+        env = self.client_env(extra_env)
 
         # Create log file for stdout/stderr capture
         app_name = Path(command[0]).stem if command else "unknown"
@@ -410,11 +581,8 @@ class Session:
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     app.process.wait(timeout=2)
 
-    def stop(self) -> None:
-        """Stop the isolated session and clean up all processes."""
-        if self._process is None:
-            return
-
+    def _stop_process_group(self) -> None:
+        """Terminate apps and the session process group, waiting for it to drain."""
         # Apps started by launch_app are children of this process, not of the
         # session's process group, so the signal below never reaches them. A
         # surviving app keeps writing into the isolated home and defeats its
@@ -424,15 +592,16 @@ class Session:
         # Send SIGTERM to the entire process group (all children)
         self._signal_process_group(signal.SIGTERM)
 
-        try:
-            self._process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            # Force kill the entire process group
-            self._signal_process_group(signal.SIGKILL)
-            with contextlib.suppress(ProcessLookupError):
-                self._process.kill()
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                self._process.wait(timeout=3)
+        if self._process is not None:
+            try:
+                self._process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                # Force kill the entire process group
+                self._signal_process_group(signal.SIGKILL)
+                with contextlib.suppress(ProcessLookupError):
+                    self._process.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self._process.wait(timeout=3)
 
         # dbus-run-session can die on SIGTERM without its children (measured:
         # kwin_wayland outlived session_stop and wrote its shutdown config into
@@ -442,6 +611,13 @@ class Session:
         if not self._wait_process_group_gone(timeout=5.0):
             self._signal_process_group(signal.SIGKILL)
             self._wait_process_group_gone(timeout=2.0)
+
+    def stop(self) -> None:
+        """Stop the isolated session and clean up all processes."""
+        if self._process is None:
+            return
+
+        self._stop_process_group()
 
         # Clean up home directory and/or screenshot directory
         if self._home_dir is not None:
@@ -494,7 +670,7 @@ class Session:
                 return False
             time.sleep(0.05)
 
-    def _build_wrapper_script(self, config: SessionConfig) -> str:
+    def _build_wrapper_script(self, config: SessionConfig, kwin_binary: str) -> str:
         """Build the bash script that runs inside dbus-run-session."""
         return f"""\
 echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"
@@ -532,7 +708,7 @@ dbus-update-activation-environment WAYLAND_DISPLAY={self._socket_name} QT_QPA_PL
 env -u WAYLAND_DISPLAY -u QT_QPA_PLATFORM -u KDE_FULL_SESSION -u KDE_SESSION_VERSION \
     KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 \
     KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 \
-    kwin_wayland --virtual --no-lockscreen \
+    {shlex.quote(kwin_binary)} --virtual --no-lockscreen \
     --width {config.screen_width} --height {config.screen_height} \
     --socket {self._socket_name} &
 KWIN_PID=$!
@@ -644,6 +820,19 @@ class LiveSession:
     def wayland_socket(self) -> str:
         return self._info.wayland_socket
 
+    def client_env(self, extra_env: dict[str, str] | None = None) -> dict[str, str]:
+        """Environment for clients launched into this live session."""
+        env = {**os.environ}
+        env["WAYLAND_DISPLAY"] = self._info.wayland_socket
+        env["QT_QPA_PLATFORM"] = "wayland"
+        env["QT_LINUX_ACCESSIBILITY_ALWAYS_ON"] = "1"
+        env["QT_ACCESSIBILITY"] = "1"
+        if self._info.dbus_address:
+            env["DBUS_SESSION_BUS_ADDRESS"] = self._info.dbus_address
+        if extra_env:
+            env.update(extra_env)
+        return env
+
     def launch_app(self, command: list[str], extra_env: dict[str, str] | None = None) -> AppInfo:
         """Launch an application in the live session.
 
@@ -653,17 +842,7 @@ class LiveSession:
             msg = "Session is not running"
             raise RuntimeError(msg)
 
-        env = {
-            **os.environ,
-            "WAYLAND_DISPLAY": self._info.wayland_socket,
-            "QT_QPA_PLATFORM": "wayland",
-            "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1",
-            "QT_ACCESSIBILITY": "1",
-        }
-        if self._info.dbus_address:
-            env["DBUS_SESSION_BUS_ADDRESS"] = self._info.dbus_address
-        if extra_env:
-            env.update(extra_env)
+        env = self.client_env(extra_env)
 
         app_name = Path(command[0]).stem if command else "unknown"
         self._app_counter += 1

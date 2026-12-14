@@ -5,7 +5,7 @@ description: Use when the user asks to launch, click, type, screenshot, or other
 
 # kwin-desktop-automation
 
-Drive Linux KDE Plasma 6 Wayland desktops through the `kwin-mcp` MCP server. The MCP server provides 31 capabilities; this skill provides the operational discipline to use them efficiently, in the right order, and without falling into platform-specific traps.
+Drive Linux KDE Plasma 6 Wayland desktops through the `kwin-mcp` MCP server. The MCP server provides 39 capabilities; this skill provides the operational discipline to use them efficiently, in the right order, and without falling into platform-specific traps.
 
 ## When to apply
 
@@ -30,6 +30,9 @@ Useful arguments:
 - `enable_clipboard=true` — required for `clipboard_get` / `clipboard_set` and the Unicode-via-clipboard fallback. Off by default because `wl-copy` can hang on a freshly minted bus.
 - `keep_screenshots=true` — preserves PNGs in `/tmp/kwin-mcp-screenshots-*` after `session_stop` (delete the directory yourself when done).
 - `isolate_home=true` — temp HOME with isolated XDG dirs; keeps host configuration untouched.
+- `layout="us"` — seed the session keyboard layout (requires `isolate_home=true`).
+- `env={...}` — environment for the whole session (KWin + launched apps), e.g. `VK_ICD_FILENAMES` or `MESA_*` overrides.
+- `kwin_binary="/path/to/kwin_wayland"` — explicit compositor executable override. By default the session checks KWin's compositing backend and retries a host system KWin if a GPU render node exists but KWin came up in software QPainter mode; the result reports `Compositor: <path> (compositing: gl2|gles|qpainter)`.
 
 **Live — `session_connect`**
 Attaches to an already-running KWin: the user's real desktop, or a KWin running inside a container / kiosk / embedded device. Use when the user says "my", "current", "this window", "what I'm looking at", "container", "kiosk", or "live". Defaults to `$DBUS_SESSION_BUS_ADDRESS` and `$WAYLAND_DISPLAY`; clipboard is always enabled. `session_stop` only disconnects — it never kills the live KWin or its apps.
@@ -44,11 +47,11 @@ Each interaction is three steps. Cheap observation **before** action prevents ac
 
 **Observation tools, cheapest first:**
 
-1. `list_windows` — window titles + active/focused markers. Free.
+1. `list_windows` — AT-SPI2 window titles + active/focused markers. Free. For compositor windows (including games/Vulkan apps without AT-SPI2), use `window_list` for title, app id, pid, geometry and `[active]`; `wait_for_window` polls until a window appears; `window_move_resize` and `window_close` control it; `window_geometry` gives global client origin.
 2. `accessibility_tree` — full AT-SPI2 widget tree. Always pass `app_name=` and/or `role=` (e.g. `"button"`, `"check box"`) and/or `max_depth=` to keep it small. Don't fetch the whole tree just to find one button.
 3. `find_ui_elements` — query by name/role/states. Use this when you know what you are looking for. `query=""` + `states=["focused"]` answers "what currently has focus?".
 4. `wait_for_element` — same matching as `find_ui_elements` but polls until the element appears (or `timeout_ms` elapses). Use after launching an app or after any click that triggers async UI.
-5. `screenshot` — last resort for visual inspection or when AT-SPI2 fails to expose an element (see Pitfalls).
+5. `screenshot` — last resort for visual inspection or when AT-SPI2 fails to expose an element (see Pitfalls). Supports `region=[x, y, width, height]` and `window="app"` for window-only client-area capture; output reports pixel dimensions.
 
 Pick the cheapest tool that answers the question. Do not start with `screenshot` if `find_ui_elements("Save")` would suffice.
 
@@ -57,6 +60,9 @@ Pick the cheapest tool that answers the question. Do not start with `screenshot`
 - Rectangles from `find_ui_elements` / `accessibility_tree` are always surface-local. Before `mouse_click` or `touch_tap`, call `window_geometry` for the target app and add the reported client origin to the rectangle coordinates. For a rectangle `(x, y, width, height)` and client origin `(client_x, client_y)`, use screen point `(client_x + x + width / 2, client_y + y + height / 2)`.
 - `keyboard_type` is **ASCII / US-QWERTY only**. It maps characters to evdev keycodes; non-ASCII silently breaks.
 - `keyboard_type_unicode` for Korean / CJK / emoji / any non-ASCII. Internally uses `wtype` first, falls back to `wl-copy` + Ctrl+V. Requires `wtype` or `wl-clipboard` installed.
+- For games / held keys: `keyboard_key_down(key)` without `hold_ms` keeps the key held across calls (call it for several keys to hold them simultaneously; release with `keyboard_key_up`); `keyboard_key(key, hold_ms=...)` or `keyboard_key_down(key, hold_ms=...)` holds for a duration and releases.
+- For 3D cameras / drags: `mouse_button_down` / `mouse_button_up` split press and release; `mouse_move_relative(dx, dy, steps=...)` uses EIS relative pointer motion (pointer-locked look); `cursor_position` reads the global pointer position.
+- `session_env` returns the session's Wayland/D-Bus/graphics environment as JSON; `session_exec(command, env?, timeout_ms?)` runs a bounded shell command inside that environment (wayland-info, probes, debuggers) and returns exit code + stdout/stderr.
 
 Branch typing by string content — never assume the input is ASCII.
 

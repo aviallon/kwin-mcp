@@ -7,7 +7,7 @@ called: the user's live desktop is out of bounds for this test.
 
 What is asserted (and why each can fail):
 
-* the server really speaks MCP over stdio and exposes the full 31-tool surface;
+* the server really speaks MCP over stdio and exposes the full 39-tool surface;
 * a virtual session starts and ``kwin_wayland --virtual`` is running for it;
 * a GUI app (kcalc) renders and is observable through AT-SPI2 — the tree must
   contain the calculator's buttons, not merely "the call returned";
@@ -41,7 +41,7 @@ from pathlib import Path
 
 SCREEN_WIDTH = 1280
 SCREEN_HEIGHT = 800
-EXPECTED_TOOLS = 31
+EXPECTED_TOOLS = 39
 MIN_SCREENSHOT_BYTES = 10_000
 TIMEOUT_S = 30.0
 
@@ -51,7 +51,7 @@ APP_COMMAND = os.environ.get("KWIN_MCP_E2E_APP", "kcalc")
 APP_NAME = Path(APP_COMMAND).stem
 
 
-class Failure(AssertionError):
+class Failure(AssertionError):  # noqa: N818 - local test failure sentinel
     """Raised when an end-to-end expectation does not hold."""
 
 
@@ -62,7 +62,7 @@ class McpStdioClient:
     """Just enough MCP: newline-delimited JSON-RPC over a child's stdin/stdout."""
 
     def __init__(self, command: list[str]) -> None:
-        self._stderr_file = tempfile.TemporaryFile()
+        self._stderr_file = tempfile.TemporaryFile()  # noqa: SIM115 - kept open for the process lifetime
         self.proc = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
@@ -137,9 +137,7 @@ class McpStdioClient:
 
     def call_tool(self, name: str, arguments: dict | None = None) -> str:
         result = self.request("tools/call", {"name": name, "arguments": arguments or {}})
-        text = "\n".join(
-            content.get("text", "") for content in result.get("content", [])
-        )
+        text = "\n".join(content.get("text", "") for content in result.get("content", []))
         if result.get("isError"):
             raise Failure(
                 f"MCP tool {name!r} reported an error:\n{text}\n\n"
@@ -291,7 +289,13 @@ def run(binary: str) -> int:
         observed["tool_count"] = len(tools)
         if len(tools) != EXPECTED_TOOLS:
             raise Failure(f"expected {EXPECTED_TOOLS} tools, got {len(tools)}")
-        for required in ("session_start", "accessibility_tree", "mouse_click", "screenshot", "session_stop"):
+        for required in (
+            "session_start",
+            "accessibility_tree",
+            "mouse_click",
+            "screenshot",
+            "session_stop",
+        ):
             if required not in tools:
                 raise Failure(f"tool {required!r} missing from tools/list")
 
@@ -364,7 +368,9 @@ def run(binary: str) -> int:
         if size < MIN_SCREENSHOT_BYTES:
             raise Failure(f"screenshot too small ({size} bytes < {MIN_SCREENSHOT_BYTES})")
         if (width, height) != (SCREEN_WIDTH, SCREEN_HEIGHT):
-            raise Failure(f"screenshot is {width}x{height}, expected {SCREEN_WIDTH}x{SCREEN_HEIGHT}")
+            raise Failure(
+                f"screenshot is {width}x{height}, expected {SCREEN_WIDTH}x{SCREEN_HEIGHT}"
+            )
 
         stop_output = client.call_tool("session_stop", {})
         session_started = False
@@ -373,7 +379,9 @@ def run(binary: str) -> int:
             raise Failure(f"session_stop did not stop the session:\n{stop_output}")
 
         if not wait_until(lambda: not kwin_pids_for_socket(socket_name)):
-            raise Failure(f"kwin_wayland still running for {socket_name}: {kwin_pids_for_socket(socket_name)}")
+            raise Failure(
+                f"kwin_wayland still running for {socket_name}: {kwin_pids_for_socket(socket_name)}"
+            )
         runtime_dir = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
         socket_path = Path(runtime_dir) / socket_name
         if socket_path.exists():
@@ -383,7 +391,7 @@ def run(binary: str) -> int:
         observed["cleanup"] = "kwin_wayland gone, socket gone, app reaped"
         print("cleanup verified: no kwin_wayland for socket, socket file gone, kcalc reaped")
 
-    except BaseException as error:  # noqa: BLE001 - report and still clean up
+    except BaseException as error:
         failures.append(f"{type(error).__name__}: {error}")
         if isinstance(error, Failure):
             print(f"\nFAIL: {error}", file=sys.stderr)
@@ -397,7 +405,7 @@ def run(binary: str) -> int:
             try:
                 print("cleanup: best-effort session_stop after failure")
                 print(client.call_tool("session_stop", {}))
-            except BaseException as stop_error:  # noqa: BLE001
+            except BaseException as stop_error:
                 print(f"cleanup session_stop failed: {stop_error!r}", file=sys.stderr)
         # Read stderr before close(), which closes the backing file.
         stderr = client.stderr_text()

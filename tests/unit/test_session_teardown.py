@@ -31,9 +31,9 @@ if TYPE_CHECKING:
 # into $HOME/.config and exits — recreating the tree after a naive rmtree.
 # It touches $HOME/straggler-ready once its trap is installed.
 STRAGGLER = (
-    "trap 'sleep 0.3; mkdir -p \"$HOME/.config\"; "
-    "echo \"{}\" > \"$HOME/.config/kwinoutputconfig.json\"; exit 0' TERM; "
-    "touch \"$HOME/straggler-ready\"; while true; do sleep 0.05; done"
+    'trap \'sleep 0.3; mkdir -p "$HOME/.config"; '
+    'echo "{}" > "$HOME/.config/kwinoutputconfig.json"; exit 0\' TERM; '
+    'touch "$HOME/straggler-ready"; while true; do sleep 0.05; done'
 )
 
 # The direct child ("dbus-run-session"): dies on SIGTERM without waiting for

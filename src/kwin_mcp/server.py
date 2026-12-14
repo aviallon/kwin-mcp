@@ -79,14 +79,25 @@ def session_start(
     ] = None,
     env: Annotated[
         dict[str, str] | None,
-        Field(description="Extra environment variables to pass to the launched app."),
+        Field(
+            description="Extra environment variables for the whole session (kwin_wayland and "
+            "launched apps, e.g. KWIN_* or MESA_* overrides)."
+        ),
+    ] = None,
+    kwin_binary: Annotated[
+        str | None,
+        Field(
+            description="Explicit kwin_wayland executable to use (name or absolute path). "
+            "Omit to use PATH, falling back to a host system KWin only when a GPU render "
+            "node exists but KWin came up in software compositing."
+        ),
     ] = None,
 ) -> str:
     """Start an isolated KWin Wayland session, optionally launching an app.
 
     This must be called before any other tool. If a session is already running,
     call session_stop first. Returns session status including the Wayland socket
-    path, launched app PID (if any), and input backend availability.
+    path, compositor backend, launched app PID (if any), and input availability.
     """
     return _engine.session_start(
         app_command=app_command,
@@ -98,6 +109,7 @@ def session_start(
         keep_home=keep_home,
         layout=layout,
         env=env,
+        kwin_binary=kwin_binary,
     )
 
 
@@ -148,6 +160,42 @@ def session_stop() -> str:
     return _engine.session_stop()
 
 
+@mcp.tool()
+def session_env() -> str:
+    """Return the active session's connection information and client environment as JSON.
+
+    Includes WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS, XDG runtime/home paths,
+    compositor backend and screen geometry. Only session-scoped and graphics
+    variables are included, never the full host environment.
+    """
+    return _engine.session_env()
+
+
+@mcp.tool()
+def session_exec(
+    command: Annotated[
+        str,
+        Field(description="Shell command to run inside the session environment."),
+    ],
+    env: Annotated[
+        dict[str, str] | None,
+        Field(description="Extra environment variables for this command."),
+    ] = None,
+    timeout_ms: Annotated[
+        int,
+        Field(description="Maximum run time in milliseconds before the process group is killed."),
+    ] = 30000,
+) -> str:
+    """Run an arbitrary shell command inside the active session's environment.
+
+    The command gets the session's WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS,
+    XDG_RUNTIME_DIR, isolated HOME and graphics variables. Useful for running
+    wayland-info, probes, debugging tools or scripts alongside the session.
+    Returns exit code plus captured stdout/stderr.
+    """
+    return _engine.session_exec(command=command, env=env, timeout_ms=timeout_ms)
+
+
 # ── Screenshot / Accessibility ───────────────────────────────────────────
 
 
@@ -157,13 +205,27 @@ def screenshot(
         bool,
         Field(description="If true, render the mouse cursor in the screenshot."),
     ] = False,
+    region: Annotated[
+        list[int] | None,
+        Field(
+            description="Optional [x, y, width, height] crop in screen pixels. "
+            "Mutually exclusive with window."
+        ),
+    ] = None,
+    window: Annotated[
+        str,
+        Field(
+            description="App name/title substring: capture only that window's client area. "
+            "Empty string captures the full screen. Mutually exclusive with region."
+        ),
+    ] = "",
 ) -> str:
-    """Capture a screenshot of the isolated session.
+    """Capture a screenshot, screen region, or single window.
 
-    Requires an active session. Returns the file path to the saved PNG image
-    and its size in KB.
+    Requires an active session. Returns the file path to the saved PNG image,
+    its size in KB and pixel dimensions.
     """
-    return _engine.screenshot(include_cursor=include_cursor)
+    return _engine.screenshot(include_cursor=include_cursor, region=region, window=window)
 
 
 @mcp.tool()
@@ -292,6 +354,36 @@ def mouse_move(
     cursor before a separate button-down action.
     """
     return _engine.mouse_move(x=x, y=y, screenshot_after_ms=screenshot_after_ms)
+
+
+@mcp.tool()
+def mouse_move_relative(
+    dx: Annotated[int, Field(description="Relative X movement in pixels (positive = right).")],
+    dy: Annotated[int, Field(description="Relative Y movement in pixels (positive = down).")],
+    steps: Annotated[
+        int,
+        Field(
+            description="Split the delta into this many relative events (for smooth camera look)."
+        ),
+    ] = 1,
+) -> str:
+    """Move the pointer by a relative delta without absolute positioning.
+
+    Uses EIS relative pointer motion, suitable for pointer-locked 3D cameras
+    and FPS mouse look. Combine with mouse_button_down/mouse_button_up for
+    drag-orbit gestures.
+    """
+    return _engine.mouse_move_relative(dx=dx, dy=dy, steps=steps)
+
+
+@mcp.tool()
+def cursor_position() -> str:
+    """Report the current global pointer position from KWin scripting.
+
+    Useful to verify relative pointer motion or to position the cursor before
+    a gesture. Returns coordinates in the same screen space as mouse_click.
+    """
+    return _engine.cursor_position()
 
 
 @mcp.tool()
@@ -468,6 +560,10 @@ def keyboard_key(
             '"alt+F4", "Tab", "shift+ctrl+z").'
         ),
     ],
+    hold_ms: Annotated[
+        int,
+        Field(description="Hold the key down for this many milliseconds before releasing."),
+    ] = 0,
     screenshot_after_ms: Annotated[
         list[int] | None,
         Field(
@@ -479,25 +575,32 @@ def keyboard_key(
     """Press and release a key or key combination.
 
     Supports single keys and modifier combinations joined with "+".
-    Returns a confirmation of the key pressed.
+    Set hold_ms for a held press (e.g. walking in a game).
     """
-    return _engine.keyboard_key(key=key, screenshot_after_ms=screenshot_after_ms)
+    return _engine.keyboard_key(key=key, hold_ms=hold_ms, screenshot_after_ms=screenshot_after_ms)
 
 
 @mcp.tool()
 def keyboard_key_down(
     key: Annotated[
         str,
-        Field(description='Key to press and hold (e.g. "ctrl", "shift", "alt").'),
+        Field(description='Key or combo to press and hold (e.g. "w", "shift+a").'),
     ],
+    hold_ms: Annotated[
+        int,
+        Field(
+            description="If > 0, hold for this duration and release automatically "
+            "instead of leaving the key down across calls."
+        ),
+    ] = 0,
 ) -> str:
-    """Press and hold a key without releasing.
+    """Press and hold a key without releasing (or hold it for hold_ms).
 
-    Use with keyboard_key_up to hold modifier keys across multiple actions
-    (e.g. hold Ctrl while clicking multiple items). The key stays pressed
-    until keyboard_key_up is called with the same key.
+    Use without hold_ms with keyboard_key_up to hold keys across multiple
+    actions; call it for several keys to hold them simultaneously. With
+    hold_ms, press, sleep, and release in one call.
     """
-    return _engine.keyboard_key_down(key=key)
+    return _engine.keyboard_key_down(key=key, hold_ms=hold_ms)
 
 
 @mcp.tool()
@@ -770,6 +873,89 @@ def window_geometry(
     the global coordinates that mouse_click and touch_tap expect.
     """
     return _engine.window_geometry(app_name=app_name)
+
+
+@mcp.tool()
+def window_list(
+    app_name: Annotated[
+        str,
+        Field(description="Filter to windows whose app/title contains this string."),
+    ] = "",
+    title: Annotated[
+        str,
+        Field(description="Filter to windows whose title contains this string."),
+    ] = "",
+) -> str:
+    """List KWin compositor windows with pid, app id, title, geometry and active state.
+
+    Unlike list_windows (AT-SPI2 tree view), this reports compositor-managed
+    windows directly through KWin scripting, including windows without
+    accessibility support (games, Vulkan/OpenGL apps).
+    """
+    return _engine.window_list(app_name=app_name, title=title)
+
+
+@mcp.tool()
+def window_move_resize(
+    app_name: Annotated[
+        str,
+        Field(description="App/title substring identifying the window."),
+    ],
+    x: Annotated[int | None, Field(description="New frame X position, or omit to keep.")] = None,
+    y: Annotated[int | None, Field(description="New frame Y position, or omit to keep.")] = None,
+    width: Annotated[int | None, Field(description="New frame width, or omit to keep.")] = None,
+    height: Annotated[int | None, Field(description="New frame height, or omit to keep.")] = None,
+    title: Annotated[str, Field(description="Optional title substring filter.")] = "",
+) -> str:
+    """Move and/or resize a window through KWin scripting.
+
+    Only the coordinates/size provided are changed; omitted fields keep their
+    current values. Returns the matched window.
+    """
+    return _engine.window_move_resize(
+        app_name=app_name,
+        x=x,
+        y=y,
+        width=width,
+        height=height,
+        title=title,
+    )
+
+
+@mcp.tool()
+def window_close(
+    app_name: Annotated[
+        str,
+        Field(description="App/title substring identifying the window to close."),
+    ],
+    title: Annotated[str, Field(description="Optional title substring filter.")] = "",
+) -> str:
+    """Ask a window to close through KWin scripting.
+
+    This sends the normal close request (same as the titlebar close button);
+    the application may prompt to save unsaved work.
+    """
+    return _engine.window_close(app_name=app_name, title=title)
+
+
+@mcp.tool()
+def wait_for_window(
+    app_name: Annotated[str, Field(description="App/title substring to wait for.")] = "",
+    title: Annotated[str, Field(description="Title substring to wait for.")] = "",
+    timeout_ms: Annotated[int, Field(description="Maximum wait time in milliseconds.")] = 5000,
+    poll_interval_ms: Annotated[int, Field(description="Polling interval in milliseconds.")] = 200,
+) -> str:
+    """Wait until a KWin window matching app_name and/or title appears.
+
+    Polls the compositor window list until a match exists or timeout_ms
+    expires. Returns window details (pid, title, geometry) or a timeout message.
+    """
+    return _engine.wait_for_window(
+        app_name=app_name,
+        title=title,
+        timeout_ms=timeout_ms,
+        poll_interval_ms=poll_interval_ms,
+    )
 
 
 # ── D-Bus tools ──────────────────────────────────────────────────────────
